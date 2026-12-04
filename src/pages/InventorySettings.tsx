@@ -7,6 +7,7 @@ import * as XLSX from 'xlsx';
 import Select from 'react-select';
 import { usePermission } from '../hooks/usePermission';
 import { AccessDenied } from '../components/AccessDenied';
+import { normalizeCostCodePurpose } from '../utils/costCodeMatcher';
 
 export const InventorySettings: React.FC = () => {
   const { can } = usePermission();
@@ -328,7 +329,15 @@ export const InventorySettings: React.FC = () => {
   const handleAddCostCode = async () => {
     if (!newCostCode.code || !newCostCode.classification || !newCostCode.subsystem) return;
     try {
-      const { error } = await supabase.from('inventory_cost_codes').insert([newCostCode]);
+      const payload = {
+        ...newCostCode,
+        code: newCostCode.code.trim(),
+        classification: newCostCode.classification.trim(),
+        subsystem: newCostCode.subsystem.trim(),
+        purpose: normalizeCostCodePurpose(newCostCode.purpose),
+        method: (newCostCode.method || '').trim(),
+      };
+      const { error } = await supabase.from('inventory_cost_codes').insert([payload]);
       if (error) throw error;
       setNewCostCode({});
       setIsAddingCostCode(false);
@@ -341,7 +350,15 @@ export const InventorySettings: React.FC = () => {
     if (!editingCostCode || !editingCostCode.code) return;
     try {
       const { id, ...data } = editingCostCode;
-      const { error } = await supabase.from('inventory_cost_codes').update(data).eq('id', id);
+      const payload = {
+        ...data,
+        code: data.code.trim(),
+        classification: (data.classification || '').trim(),
+        subsystem: (data.subsystem || '').trim(),
+        purpose: normalizeCostCodePurpose(data.purpose),
+        method: (data.method || '').trim(),
+      };
+      const { error } = await supabase.from('inventory_cost_codes').update(payload).eq('id', id);
       if (error) throw error;
       setEditingCostCode(null);
     } catch (err) {
@@ -497,7 +514,7 @@ export const InventorySettings: React.FC = () => {
           const code = String(row[codeHeader || ''] || '').trim();
           const subsystem = String(row[subsystemHeader || ''] || '').trim();
           const classification = String(row[classificationHeader || ''] || '').trim();
-          const purpose = String(row[purposeHeader || ''] || '').trim();
+          const purpose = normalizeCostCodePurpose(String(row[purposeHeader || ''] || ''));
           const method = String(row[methodHeader || ''] || '').trim();
 
           if (!code) {
@@ -573,7 +590,7 @@ export const InventorySettings: React.FC = () => {
       <h1 className="text-2xl font-bold text-gray-900 mb-6">Cài đặt Vật tư</h1>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="flex border-b border-gray-200">
+        <div className="flex border-b border-gray-200 overflow-x-auto whitespace-nowrap">
           <button
             className={`px-6 py-3 text-sm font-medium ${activeTab === 'subsystems' ? 'border-b-2 border-indigo-600 text-indigo-600' : 'text-gray-500 hover:text-gray-700'}`}
             onClick={() => setActiveTab('subsystems')}
@@ -708,9 +725,9 @@ export const InventorySettings: React.FC = () => {
           {activeTab === 'costCodes' && (
             <div>
               {!isAddingCostCode ? (
-                <div className="mb-6 flex gap-2">
-                  <button onClick={() => setIsAddingCostCode(true)} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
-                    <Plus size={20} /> Thêm Mã chi phí
+                <div className="mb-6 flex flex-wrap gap-2">
+                  <button onClick={() => setIsAddingCostCode(true)} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-medium">
+                    <Plus size={18} /> Thêm Mã chi phí
                   </button>
                   <input
                     type="file"
@@ -722,29 +739,30 @@ export const InventorySettings: React.FC = () => {
                   <button
                     onClick={() => fileInputRef.current?.click()}
                     disabled={isImporting}
-                    className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50"
+                    className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 text-sm font-medium"
                   >
-                    <Upload size={20} /> {isImporting ? 'Đang import...' : 'Import CSV/Excel'}
+                    <Upload size={18} /> {isImporting ? 'Đang import...' : 'Import CSV/Excel'}
                   </button>
                 </div>
               ) : (
                 <div className="mb-6 p-4 border border-gray-200 rounded-lg bg-gray-50">
                   <h3 className="font-medium mb-4">Thêm Mã chi phí mới</h3>
-                  <div className="grid grid-cols-2 gap-4 mb-4">
-                    <input type="text" placeholder="Mã chi phí (VD: A-XDCB-VT-01)" value={newCostCode.code || ''} onChange={e => setNewCostCode({...newCostCode, code: e.target.value})} className="px-3 py-2 border rounded" />
-                    <input type="text" placeholder="Phân loại (VD: Vật liệu thô)" value={newCostCode.classification || ''} onChange={e => setNewCostCode({...newCostCode, classification: e.target.value})} className="px-3 py-2 border rounded" />
-                    <input type="text" placeholder="Phân hệ (VD: Xây dựng cơ bản)" value={newCostCode.subsystem || ''} onChange={e => setNewCostCode({...newCostCode, subsystem: e.target.value})} className="px-3 py-2 border rounded" />
-                    <input type="text" placeholder="Mục đích (VD: Dự án A)" value={newCostCode.purpose || ''} onChange={e => setNewCostCode({...newCostCode, purpose: e.target.value})} className="px-3 py-2 border rounded" />
-                    <input type="text" placeholder="Cách thực hiện (VD: Mua mới)" value={newCostCode.method || ''} onChange={e => setNewCostCode({...newCostCode, method: e.target.value})} className="px-3 py-2 border rounded" />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 mb-4">
+                    <input type="text" placeholder="Mã chi phí (VD: CP102-1018)" value={newCostCode.code || ''} onChange={e => setNewCostCode({...newCostCode, code: e.target.value})} className="px-3 py-2 border rounded text-sm bg-white" />
+                    <input type="text" placeholder="Phân loại (VD: Vật tư)" value={newCostCode.classification || ''} onChange={e => setNewCostCode({...newCostCode, classification: e.target.value})} className="px-3 py-2 border rounded text-sm bg-white" />
+                    <input type="text" placeholder="Phân hệ (VD: Hệ thống Hạ thế)" value={newCostCode.subsystem || ''} onChange={e => setNewCostCode({...newCostCode, subsystem: e.target.value})} className="px-3 py-2 border rounded text-sm bg-white" />
+                    <input type="text" placeholder="Mục đích (VD: Sữa chữa, Bảo trì)" value={newCostCode.purpose || ''} onChange={e => setNewCostCode({...newCostCode, purpose: e.target.value})} className="px-3 py-2 border rounded text-sm bg-white" />
+                    <input type="text" placeholder="Cách thực hiện (VD: Tự thực hiện)" value={newCostCode.method || ''} onChange={e => setNewCostCode({...newCostCode, method: e.target.value})} className="px-3 py-2 border rounded text-sm bg-white" />
                   </div>
                   <div className="flex gap-2 justify-end">
-                    <button onClick={() => setIsAddingCostCode(false)} className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded">Hủy</button>
-                    <button onClick={handleAddCostCode} className="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700">Lưu</button>
+                    <button onClick={() => setIsAddingCostCode(false)} className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded text-sm">Hủy</button>
+                    <button onClick={handleAddCostCode} className="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700 text-sm">Lưu</button>
                   </div>
                 </div>
               )}
 
-              <div className="overflow-x-auto">
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-gray-50 text-gray-500 text-sm border-b border-gray-200">
@@ -762,10 +780,10 @@ export const InventorySettings: React.FC = () => {
                         {editingCostCode?.id === code.id ? (
                           <>
                             <td className="p-2"><input type="text" value={editingCostCode.code} onChange={e => setEditingCostCode({...editingCostCode, code: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
-                            <td className="p-2"><input type="text" value={editingCostCode.classification} onChange={e => setEditingCostCode({...editingCostCode, classification: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
-                            <td className="p-2"><input type="text" value={editingCostCode.subsystem} onChange={e => setEditingCostCode({...editingCostCode, subsystem: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
-                            <td className="p-2"><input type="text" value={editingCostCode.purpose} onChange={e => setEditingCostCode({...editingCostCode, purpose: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
-                            <td className="p-2"><input type="text" value={editingCostCode.method} onChange={e => setEditingCostCode({...editingCostCode, method: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
+                            <td className="p-2"><input type="text" value={editingCostCode.classification || ''} onChange={e => setEditingCostCode({...editingCostCode, classification: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
+                            <td className="p-2"><input type="text" value={editingCostCode.subsystem || ''} onChange={e => setEditingCostCode({...editingCostCode, subsystem: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
+                            <td className="p-2"><input type="text" value={editingCostCode.purpose || ''} onChange={e => setEditingCostCode({...editingCostCode, purpose: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
+                            <td className="p-2"><input type="text" value={editingCostCode.method || ''} onChange={e => setEditingCostCode({...editingCostCode, method: e.target.value})} className="w-full px-2 py-1 border rounded" /></td>
                             <td className="p-2 text-center">
                               <div className="flex justify-center gap-2">
                                 <button onClick={handleUpdateCostCode} className="p-1 text-green-600 hover:bg-green-50 rounded"><Save size={18} /></button>
@@ -778,11 +796,11 @@ export const InventorySettings: React.FC = () => {
                             <td className="p-4 text-sm font-medium">{code.code}</td>
                             <td className="p-4 text-sm text-gray-600">{code.classification}</td>
                             <td className="p-4 text-sm text-gray-600">{code.subsystem}</td>
-                            <td className="p-4 text-sm text-gray-600">{code.purpose}</td>
+                            <td className="p-4 text-sm text-gray-600">{normalizeCostCodePurpose(code.purpose)}</td>
                             <td className="p-4 text-sm text-gray-600">{code.method}</td>
                             <td className="p-4 text-center">
                               <div className="flex justify-center gap-2">
-                                <button onClick={() => setEditingCostCode(code)} className="p-1 text-gray-400 hover:text-indigo-600"><Edit size={18} /></button>
+                                <button onClick={() => setEditingCostCode({ ...code, purpose: normalizeCostCodePurpose(code.purpose) })} className="p-1 text-gray-400 hover:text-indigo-600"><Edit size={18} /></button>
                                 <button onClick={() => handleDeleteCostCode(code.id)} className="p-1 text-gray-400 hover:text-red-600"><Trash2 size={18} /></button>
                               </div>
                             </td>
@@ -797,6 +815,68 @@ export const InventorySettings: React.FC = () => {
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Mobile Card View */}
+              <div className="md:hidden space-y-3">
+                {costCodes.length === 0 ? (
+                  <div className="p-6 text-center text-gray-500 border border-gray-200 rounded-lg bg-gray-50">
+                    Chưa có mã chi phí nào.
+                  </div>
+                ) : (
+                  costCodes.map(code => (
+                    <div key={code.id} className="p-4 border border-gray-200 rounded-xl bg-white shadow-xs">
+                      {editingCostCode?.id === code.id ? (
+                        <div className="space-y-2.5">
+                          <div>
+                            <label className="block text-xs text-gray-500 mb-1">Mã chi phí</label>
+                            <input type="text" value={editingCostCode.code} onChange={e => setEditingCostCode({...editingCostCode, code: e.target.value})} className="w-full px-3 py-1.5 border rounded-md text-sm" />
+                          </div>
+                          <div>
+                            <label className="block text-xs text-gray-500 mb-1">Phân loại</label>
+                            <input type="text" value={editingCostCode.classification || ''} onChange={e => setEditingCostCode({...editingCostCode, classification: e.target.value})} className="w-full px-3 py-1.5 border rounded-md text-sm" />
+                          </div>
+                          <div>
+                            <label className="block text-xs text-gray-500 mb-1">Phân hệ</label>
+                            <input type="text" value={editingCostCode.subsystem || ''} onChange={e => setEditingCostCode({...editingCostCode, subsystem: e.target.value})} className="w-full px-3 py-1.5 border rounded-md text-sm" />
+                          </div>
+                          <div>
+                            <label className="block text-xs text-gray-500 mb-1">Mục đích</label>
+                            <input type="text" value={editingCostCode.purpose || ''} onChange={e => setEditingCostCode({...editingCostCode, purpose: e.target.value})} className="w-full px-3 py-1.5 border rounded-md text-sm" />
+                          </div>
+                          <div>
+                            <label className="block text-xs text-gray-500 mb-1">Cách thực hiện</label>
+                            <input type="text" value={editingCostCode.method || ''} onChange={e => setEditingCostCode({...editingCostCode, method: e.target.value})} className="w-full px-3 py-1.5 border rounded-md text-sm" />
+                          </div>
+                          <div className="flex justify-end gap-2 pt-2">
+                            <button onClick={() => setEditingCostCode(null)} className="px-3 py-1.5 text-xs text-gray-600 bg-gray-100 rounded-md">Hủy</button>
+                            <button onClick={handleUpdateCostCode} className="px-3 py-1.5 text-xs text-white bg-green-600 rounded-md flex items-center gap-1"><Save size={14} /> Lưu</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex justify-between items-start gap-2 mb-2">
+                            <span className="font-semibold text-sm text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-md border border-indigo-100">
+                              {code.code}
+                            </span>
+                            <div className="flex gap-1">
+                              <button onClick={() => setEditingCostCode({ ...code, purpose: normalizeCostCodePurpose(code.purpose) })} className="p-1.5 text-indigo-600 bg-indigo-50 rounded-md"><Edit size={16} /></button>
+                              <button onClick={() => handleDeleteCostCode(code.id)} className="p-1.5 text-red-600 bg-red-50 rounded-md"><Trash2 size={16} /></button>
+                            </div>
+                          </div>
+                          <div className="text-xs text-gray-600 space-y-1">
+                            <div><span className="text-gray-400">Phân hệ:</span> <span className="font-medium text-gray-800">{code.subsystem || '-'}</span></div>
+                            <div className="flex flex-wrap gap-x-4 gap-y-1">
+                              <span><span className="text-gray-400">Phân loại:</span> {code.classification || '-'}</span>
+                              <span><span className="text-gray-400">Mục đích:</span> <strong className="text-gray-800">{normalizeCostCodePurpose(code.purpose) || '-'}</strong></span>
+                              {code.method && <span><span className="text-gray-400">Thực hiện:</span> {code.method}</span>}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           )}

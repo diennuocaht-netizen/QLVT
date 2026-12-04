@@ -8,7 +8,8 @@ import { fetchAllItems } from '../../utils/fetchHelpers';
 import { filterSelectOption } from '../../utils/searchUtils';
 import { requisitionToDatabase } from '../../utils/dataTransform';
 import { QRScannerModal } from './QRScannerModal';
-import { findBestCostCode, DEFAULT_PURPOSE, DEFAULT_METHOD } from '../../utils/costCodeMatcher';
+import { findBestCostCode, DEFAULT_PURPOSE, DEFAULT_METHOD, normalizeCostCodePurpose } from '../../utils/costCodeMatcher';
+import { syncRequisitionWithReceiptSlips } from '../../utils/requisitionSync';
 
 interface RequisitionModalProps {
   isOpen: boolean;
@@ -86,15 +87,18 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
           .from('inventory_cost_codes')
           .select('*');
         if (costCodesData) {
-          setCostCodes(costCodesData.map(doc => ({
-            id: doc.id,
-            code: doc.code,
-            name: `${doc.code} - ${doc.purpose}`,
-            classification: doc.classification,
-            subsystem: doc.subsystem,
-            purpose: doc.purpose,
-            method: doc.method
-          })));
+          setCostCodes(costCodesData.map(doc => {
+            const normalizedPurpose = normalizeCostCodePurpose(doc.purpose);
+            return {
+              id: doc.id,
+              code: doc.code,
+              name: `${doc.code} - ${normalizedPurpose}`,
+              classification: doc.classification,
+              subsystem: doc.subsystem,
+              purpose: normalizedPurpose,
+              method: doc.method
+            };
+          }));
         }
 
         // Fetch users
@@ -143,20 +147,24 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
       initialLoadRef.current = true;
       const initForm = async () => {
         if (requisition) {
-          // When editing, ensure all items have required fields
+          // When editing, ensure all items have required fields and keep original IDs & snapshot metadata
           const normalizedRequisition = {
             ...requisition,
-            items: (requisition.items || []).map((item: any) => ({
-              id: item.id || Date.now().toString(),
+            items: (requisition.items || []).map((item: any, idx: number) => ({
+              id: item.id || `${Date.now()}-${idx}`,
               itemId: item.itemId || '',
               requestedQuantity: item.requestedQuantity || 0,
               receivedQuantity: item.receivedQuantity || 0,
               itemStatus: item.itemStatus || RequisitionItemStatus.Pending,
               subsystem: item.subsystem || '',
               method: item.method || '',
-              purpose: item.purpose || '',
+              purpose: normalizeCostCodePurpose(item.purpose),
               costCode: item.costCode || '',
-              notes: item.notes || ''
+              notes: item.notes || '',
+              itemCode: item.itemCode || '',
+              itemName: item.itemName || '',
+              unit: item.unit || '',
+              unitPrice: item.unitPrice,
             }))
           };
           setFormData(normalizedRequisition);
@@ -371,10 +379,12 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
         );
       }
 
-      const itemsWithSnapshot = (formData.items || []).map(reqItem => {
+      const itemsWithSnapshot = (formData.items || []).map((reqItem, idx) => {
         const invItem = items.find(i => i.id === reqItem.itemId);
         return {
           ...reqItem,
+          id: reqItem.id || `${Date.now()}-${idx}`,
+          purpose: normalizeCostCodePurpose(reqItem.purpose),
           itemCode: reqItem.itemCode || invItem?.code || '',
           itemName: reqItem.itemName || invItem?.name || '',
           unit: reqItem.unit || invItem?.unit || '',
@@ -382,9 +392,30 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
         };
       });
 
+      let finalItems = itemsWithSnapshot;
+      let finalStatus = formData.status;
+
+      // Khi cập nhật tờ trình đã tồn tại: bảo toàn liên kết của mọi phiếu nhập theo tờ trình
+      // và tính lại chính xác số lượng đã nhận + trạng thái tờ trình để không làm mất liên kết
+      if (requisition?.id) {
+        try {
+          const synced = await syncRequisitionWithReceiptSlips(supabase, requisition.id, {
+            overrideItems: itemsWithSnapshot,
+            overrideStatus: formData.status as RequisitionStatus,
+          });
+          if (synced) {
+            finalItems = synced.items;
+            finalStatus = synced.status;
+          }
+        } catch (syncErr) {
+          console.warn('⚠️ Could not reconcile receipt slips on requisition update:', syncErr);
+        }
+      }
+
       const reqData = {
         ...formData,
-        items: itemsWithSnapshot,
+        status: finalStatus,
+        items: finalItems,
         createdBy: createdByValue,
       };
 
@@ -465,7 +496,7 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
     ...costCodes.map(c => c.subsystem)
   ].filter(Boolean)));
   const uniqueMethods = Array.from(new Set([DEFAULT_METHOD, ...costCodes.map(c => c.method).filter(Boolean)]));
-  const uniquePurposes = Array.from(new Set([DEFAULT_PURPOSE, ...costCodes.map(c => c.purpose).filter(Boolean)]));
+  const uniquePurposes = Array.from(new Set([DEFAULT_PURPOSE, ...costCodes.map(c => normalizeCostCodePurpose(c.purpose)).filter(Boolean)]));
 
   const scrollToSelectedOption = () => {
     const tryScroll = () => {
@@ -518,8 +549,8 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
     menuPortal: (base: any) => ({ ...base, zIndex: 9999 }),
     menu: (base: any) => ({
       ...base,
-      minWidth: '420px',
-      maxWidth: '650px',
+      minWidth: 'min(420px, 90vw)',
+      maxWidth: 'min(650px, 95vw)',
       zIndex: 9999,
       boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1)',
     }),
@@ -554,10 +585,10 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-[90vw] max-h-[90vh] flex flex-col">
-        <div className="flex justify-between items-center p-6 border-b border-gray-100 flex-shrink-0">
-          <h2 className="text-xl font-bold text-gray-900">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4">
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-[96vw] md:max-w-[90vw] max-h-[92vh] flex flex-col">
+        <div className="flex justify-between items-center p-4 sm:p-6 border-b border-gray-100 flex-shrink-0">
+          <h2 className="text-lg sm:text-xl font-bold text-gray-900">
             {requisition ? 'Cập nhật Tờ Trình' : 'Tạo Tờ Trình mới'}
           </h2>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 transition-colors">
@@ -565,7 +596,7 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           <form id="req-form" onSubmit={handleSubmit} className="space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
               <div>
@@ -692,7 +723,8 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
                 </div>
               </div>
 
-              <div className="border border-gray-200 rounded-lg overflow-x-auto">
+              {/* Desktop Table View */}
+              <div className="hidden md:block border border-gray-200 rounded-lg overflow-x-auto">
                 <table className="w-full text-left whitespace-nowrap">
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr>
@@ -733,7 +765,6 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
                             classNamePrefix="react-select"
                             onMenuOpen={scrollToSelectedOption}
                             isClearable
-                            required
                           />
                         </td>
                         <td className="p-3">
@@ -743,7 +774,6 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
                             value={item.requestedQuantity}
                             onChange={(e) => handleItemChange(index, 'requestedQuantity', Number(e.target.value))}
                             className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none"
-                            required
                           />
                         </td>
                         <td className="p-3 text-gray-600">
@@ -845,6 +875,155 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Mobile Card View */}
+              <div className="md:hidden space-y-3">
+                {(!formData.items || formData.items.length === 0) ? (
+                  <div className="p-6 text-center text-gray-500 border border-gray-200 rounded-lg bg-gray-50">
+                    Chưa có vật tư nào. Hãy thêm vật tư.
+                  </div>
+                ) : (
+                  formData.items.map((item, index) => {
+                    const inventoryItem = items.find(i => i.id === item.itemId);
+                    const unitPrice = inventoryItem?.unitPrice || 0;
+                    const totalPrice = item.requestedQuantity * unitPrice;
+
+                    return (
+                      <div key={item.id || index} className="p-3.5 border border-gray-200 rounded-xl bg-white shadow-xs space-y-3">
+                        <div className="flex items-center justify-between border-b border-gray-100 pb-2">
+                          <span className="text-xs font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
+                            Vật tư #{index + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveItem(index)}
+                            className="p-1.5 text-red-500 hover:bg-red-50 rounded-md"
+                            title="Xóa dòng"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Vật tư</label>
+                          <Select
+                            options={itemOptions}
+                            value={itemOptions.find(opt => opt.value === item.itemId) || null}
+                            onChange={(selected) => handleItemChange(index, 'itemId', selected?.value || '')}
+                            placeholder="-- Tìm hoặc chọn vật tư --"
+                            styles={selectStyles}
+                            filterOption={filterSelectOption}
+                            menuPortalTarget={document.body}
+                            formatOptionLabel={formatItemOptionLabel}
+                            classNamePrefix="react-select"
+                            onMenuOpen={scrollToSelectedOption}
+                            isClearable
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-medium text-gray-600 mb-1">SL Yêu cầu</label>
+                            <input
+                              type="number"
+                              min="1"
+                              value={item.requestedQuantity}
+                              onChange={(e) => handleItemChange(index, 'requestedQuantity', Number(e.target.value))}
+                              className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-gray-600 mb-1">Thành tiền</label>
+                            <div className="px-3 py-1.5 bg-gray-50 border border-gray-200 rounded-md text-sm font-semibold text-indigo-600">
+                              {totalPrice.toLocaleString('vi-VN')} ₫
+                            </div>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Hệ thống</label>
+                          <select
+                            value={item.subsystem || ''}
+                            onChange={(e) => handleItemChange(index, 'subsystem', e.target.value)}
+                            className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                          >
+                            <option value="">-- Chọn phân hệ --</option>
+                            {combinedSubsystems.map(sub => (
+                              <option key={sub} value={sub}>{sub}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {showCostCodeDetails && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-xs font-medium text-gray-600 mb-1">Mục đích</label>
+                              <select
+                                value={item.purpose || DEFAULT_PURPOSE}
+                                onChange={(e) => handleItemChange(index, 'purpose', e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-xs"
+                              >
+                                <option value="">-- Mục đích --</option>
+                                {uniquePurposes.map(p => (
+                                  <option key={p} value={p}>{p}</option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-xs font-medium text-gray-600 mb-1">Phương thức</label>
+                              <select
+                                value={item.method || DEFAULT_METHOD}
+                                onChange={(e) => handleItemChange(index, 'method', e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-xs"
+                              >
+                                <option value="">-- Phương thức --</option>
+                                {uniqueMethods.map(m => (
+                                  <option key={m} value={m}>{m}</option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
+
+                        <div>
+                          <div className="flex justify-between items-center mb-1">
+                            <label className="block text-xs font-medium text-gray-600">Mã chi phí</label>
+                            <button
+                              type="button"
+                              onClick={() => setShowCostCodeDetails(!showCostCodeDetails)}
+                              className="inline-flex items-center gap-1 text-xs text-indigo-600 font-medium"
+                            >
+                              <Edit2 size={11} />
+                              <span>{showCostCodeDetails ? 'Ẩn chi tiết' : 'Sửa mã chi phí'}</span>
+                            </button>
+                          </div>
+                          <select
+                            value={item.costCode || ''}
+                            onChange={(e) => handleItemChange(index, 'costCode', e.target.value)}
+                            className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm font-medium text-gray-800"
+                          >
+                            <option value="">-- Chọn mã chi phí --</option>
+                            {costCodes.map(cc => (
+                              <option key={cc.id} value={cc.code}>{cc.code} - {cc.classification || cc.purpose}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Ghi chú</label>
+                          <input
+                            type="text"
+                            value={item.notes || ''}
+                            onChange={(e) => handleItemChange(index, 'notes', e.target.value)}
+                            className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                            placeholder="Ghi chú..."
+                          />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
               
               <div className="mt-4 flex justify-end">

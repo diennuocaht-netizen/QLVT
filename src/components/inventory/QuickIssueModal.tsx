@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, AlertCircle, Edit2 } from 'lucide-react';
-import { findBestCostCode, DEFAULT_PURPOSE, DEFAULT_METHOD } from '../../utils/costCodeMatcher';
+import { findBestCostCode, DEFAULT_PURPOSE, DEFAULT_METHOD, normalizeCostCodePurpose } from '../../utils/costCodeMatcher';
 import { Item, InventorySlip, SlipType, RequisitionStatus, Requisition } from '../../types/inventory';
 import { supabase } from '../../supabase-client';
 import { useAuth } from '../../contexts/AuthContext';
@@ -58,10 +58,10 @@ export const QuickIssueModal: React.FC<QuickIssueModalProps> = ({ isOpen, onClos
           setCostCodes(costCodesData.map(doc => ({
             id: doc.id,
             code: doc.code,
-            name: `${doc.code} - ${doc.purpose}`,
+            name: `${doc.code} - ${normalizeCostCodePurpose(doc.purpose)}`,
             classification: doc.classification,
             subsystem: doc.subsystem,
-            purpose: doc.purpose,
+            purpose: normalizeCostCodePurpose(doc.purpose),
             method: doc.method
           })));
         }
@@ -384,7 +384,7 @@ export const QuickIssueModal: React.FC<QuickIssueModalProps> = ({ isOpen, onClos
 
   if (!isOpen || !item) return null;
 
-  const uniquePurposes = Array.from(new Set([DEFAULT_PURPOSE, ...costCodes.map(c => c.purpose).filter(Boolean)]));
+  const uniquePurposes = Array.from(new Set([DEFAULT_PURPOSE, ...costCodes.map(c => normalizeCostCodePurpose(c.purpose)).filter(Boolean)]));
   const combinedSubsystems = Array.from(new Set([...subsystems.map(s => s.name), ...costCodes.map(c => c.subsystem)].filter(Boolean)));
   const uniqueMethods = Array.from(new Set([DEFAULT_METHOD, ...costCodes.map(c => c.method).filter(Boolean)]));
 
@@ -526,7 +526,7 @@ export const QuickIssueModal: React.FC<QuickIssueModalProps> = ({ isOpen, onClos
                     <option key={cc.id} value={cc.code}>{cc.code} - {cc.classification || cc.purpose}</option>
                   ))}
                 </select>
-                <p className="text-xs text-gray-500 mt-1">Hệ thống tự động điền theo Hệ thống, Mục đích ("Sửa chữa") và Phương thức ("Tự thực hiện").</p>
+                <p className="text-xs text-gray-500 mt-1">Hệ thống tự động điền theo Hệ thống, Mục đích ("Sữa chữa") và Phương thức ("Tự thực hiện").</p>
               </div>
 
               <div className="col-span-1 sm:col-span-2">

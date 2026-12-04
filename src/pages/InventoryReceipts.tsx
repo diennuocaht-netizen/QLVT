@@ -8,6 +8,7 @@ import { DetailSlipModal } from '../components/inventory/DetailSlipModal';
 import { HandoverRecordUploadModal } from '../components/inventory/HandoverRecordUploadModal';
 import { useAuth } from '../contexts/AuthContext';
 import { slipFromDatabase, requisitionFromDatabase } from '../utils/dataTransform';
+import { syncRequisitionWithReceiptSlips } from '../utils/requisitionSync';
 import { deleteFromGoogleDrive } from '../utils/googleDriveClient';
 import { usePermission } from '../hooks/usePermission';
 import { AccessDenied } from '../components/AccessDenied';
@@ -266,8 +267,15 @@ export const InventoryReceipts: React.FC = () => {
     }
 
     const slipToDelete = slips.find(s => s.id === id);
-    const affectedRequisitions = slipToDelete?.requisition_ids
-      ? requisitions.filter(r => slipToDelete.requisition_ids?.includes(r.id))
+    const slipReqIds = Array.from(
+      new Set([
+        ...(slipToDelete?.requisitionIds || []),
+        ...((slipToDelete as any)?.requisition_ids || []),
+        ...(slipToDelete?.items || []).map(i => i.requisitionId).filter(Boolean),
+      ] as string[])
+    );
+    const affectedRequisitions = slipReqIds.length > 0
+      ? requisitions.filter(r => slipReqIds.includes(r.id))
       : [];
 
     const affectedReqsText = affectedRequisitions.length > 0
@@ -280,70 +288,7 @@ export const InventoryReceipts: React.FC = () => {
 
         console.log(`🗑️ [InventoryReceipts] Deleting slip ${slipToDelete.code}...`);
 
-        // Step 1: Rollback receivedQuantity in affected requisitions
-        if (slipToDelete.items && slipToDelete.items.length > 0) {
-          console.log(`📝 [InventoryReceipts] Rolling back ${slipToDelete.items.length} items...`);
-          
-          for (const slipItem of slipToDelete.items) {
-            if (!slipItem.requisitionId) continue;
-
-            const requisition = requisitions.find(r => r.id === slipItem.requisitionId);
-            if (!requisition) continue;
-
-            // Find and update the requisition item
-            const updatedItems = requisition.items.map(reqItem => {
-              if (reqItem.id === slipItem.requisitionItemId) {
-                // Decrease receivedQuantity by the quantity that was in this slip
-                const newReceivedQuantity = Math.max(0, reqItem.receivedQuantity - slipItem.quantity);
-                
-                // Recalculate itemStatus
-                let newStatus = 'Chưa nhận đủ';
-                if (newReceivedQuantity >= reqItem.requestedQuantity) {
-                  newStatus = 'Đã nhận đủ';
-                }
-
-                console.log(`  ↩️ Item ${reqItem.itemId}: ${reqItem.receivedQuantity} → ${newReceivedQuantity}`);
-
-                return {
-                  ...reqItem,
-                  receivedQuantity: newReceivedQuantity,
-                  itemStatus: newStatus,
-                };
-              }
-              return reqItem;
-            });
-
-            // Recalculate Requisition status based on items
-            let newReqStatus = 'Mới tạo';
-            const allCompleted = updatedItems.every(i => i.itemStatus === 'Đã nhận đủ');
-            const anyReceived = updatedItems.some(i => i.receivedQuantity > 0);
-
-            if (allCompleted) {
-              newReqStatus = 'Đã nhập đủ';
-            } else if (anyReceived) {
-              newReqStatus = 'Đã nhập 1 phần';
-            }
-
-            // Update requisition in database
-            const { error: reqError } = await supabase
-              .from('inventory_requisitions')
-              .update({
-                items: updatedItems,
-                status: newReqStatus,
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', slipItem.requisitionId);
-
-            if (reqError) {
-              console.error(`❌ Error updating requisition ${slipItem.requisitionId}:`, reqError);
-              throw reqError;
-            }
-
-            console.log(`✅ Requisition ${requisition.code} status: ${newReqStatus}`);
-          }
-        }
-
-        // Step 2: Rollback inventory quantities (only for closed Receipt slips)
+        // Step 1: Rollback inventory quantities (only for closed Receipt slips)
         if (slipToDelete.type === 'Receipt' && slipToDelete.status === 'Đã đóng' && slipToDelete.items && slipToDelete.items.length > 0) {
           console.log(`📦 [InventoryReceipts] Rolling back warehouse quantities...`);
           
@@ -368,8 +313,6 @@ export const InventoryReceipts: React.FC = () => {
                 const currentQuantity = itemData?.quantity || 0;
                 const newQuantity = Math.max(0, currentQuantity - slipItem.quantity);
                 
-                console.log(`   Current: ${currentQuantity}, Reducing: ${slipItem.quantity}, New: ${newQuantity}`);
-                
                 // Update inventory
                 const { error: updateError } = await supabase
                   .from('inventory_items')
@@ -378,26 +321,8 @@ export const InventoryReceipts: React.FC = () => {
                 
                 if (updateError) {
                   console.error(`❌ [InventoryReceipts] Error updating item ${slipItem.itemId}:`, updateError);
-                  console.error(`   Error code: ${updateError.code}`);
-                  console.error(`   Error message: ${updateError.message}`);
-                  console.error(`   Full error:`, JSON.stringify(updateError, null, 2));
                   throw updateError;
                 }
-                
-                // Verify the update by reading back
-                const { data: verifyData, error: verifyError } = await supabase
-                  .from('inventory_items')
-                  .select('quantity')
-                  .eq('id', slipItem.itemId)
-                  .single();
-                
-                if (verifyError) {
-                  console.warn(`⚠️ [InventoryReceipts] Could not verify item ${slipItem.itemId}:`, verifyError);
-                } else {
-                  console.log(`🔍 [InventoryReceipts] Verified - Item ${slipItem.itemId} now has quantity: ${verifyData?.quantity}`);
-                }
-                
-                console.log(`✅ [InventoryReceipts] Item ${slipItem.itemId} quantity rolled back to ${newQuantity}`);
               } catch (err) {
                 console.error(`❌ [InventoryReceipts] Error processing item ${slipItem.itemId}:`, err);
                 throw err;
@@ -407,8 +332,7 @@ export const InventoryReceipts: React.FC = () => {
           console.log(`✅ [InventoryReceipts] All warehouse quantities rolled back`);
         }
 
-        // Skip deleteFromGoogleDrive since we only store links now
-        // Step 3: Delete the slip
+        // Step 2: Delete the slip
         const { error } = await supabase
           .from('inventory_slips')
           .delete()
@@ -416,32 +340,23 @@ export const InventoryReceipts: React.FC = () => {
 
         if (error) throw error;
 
+        // Step 3: Recalculate affected requisitions cleanly from remaining receipt slips
+        for (const reqId of slipReqIds) {
+          try {
+            const synced = await syncRequisitionWithReceiptSlips(supabase, reqId, { excludeSlipId: id });
+            if (synced) {
+              setRequisitions(prev =>
+                prev.map(r => (r.id === reqId ? { ...r, items: synced.items, status: synced.status } : r))
+              );
+            }
+          } catch (reqErr) {
+            console.error(`❌ Error syncing requisition ${reqId} after slip delete:`, reqErr);
+          }
+        }
+
         // Optimistic update - remove from local state immediately
         console.log(`✅ [InventoryReceipts] Slip ${slipToDelete.code} deleted, updating local state`);
         setSlips(prev => prev.filter(slip => slip.id !== id));
-
-        // Update local requisitions state
-        if (slipToDelete.requisition_ids) {
-          setRequisitions(prev => 
-            prev.map(req => {
-              if (slipToDelete.requisition_ids?.includes(req.id)) {
-                // Find the rollback versions
-                const rollbackReq = affectedRequisitions.find(ar => ar.id === req.id);
-                if (rollbackReq) {
-                  // Recalculate status for display
-                  const allCompleted = rollbackReq.items.every(i => i.itemStatus === 'Đã nhận đủ');
-                  const anyReceived = rollbackReq.items.some(i => i.receivedQuantity > 0);
-                  let status = 'Mới tạo';
-                  if (allCompleted) status = 'Đã nhập đủ';
-                  else if (anyReceived) status = 'Đã nhập 1 phần';
-                  
-                  return { ...rollbackReq, status };
-                }
-              }
-              return req;
-            })
-          );
-        }
 
         alert('Xóa phiếu thành công. Số lượng đã nhận trong tờ trình được cập nhật lại.');
       } catch (error) {

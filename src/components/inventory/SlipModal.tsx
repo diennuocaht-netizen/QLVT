@@ -9,7 +9,8 @@ import { filterSelectOption } from '../../utils/searchUtils';
 import { slipToDatabase, requisitionToDatabase, itemFromDatabase, requisitionFromDatabase, slipFromDatabase } from '../../utils/dataTransform';
 import { SelectRequisitionItemsModal } from './SelectRequisitionItemsModal';
 import { QRScannerModal } from './QRScannerModal';
-import { findBestCostCode, DEFAULT_PURPOSE, DEFAULT_METHOD } from '../../utils/costCodeMatcher';
+import { findBestCostCode, DEFAULT_PURPOSE, DEFAULT_METHOD, normalizeCostCodePurpose } from '../../utils/costCodeMatcher';
+import { syncRequisitionWithReceiptSlips, matchSlipItemToRequisitionItem } from '../../utils/requisitionSync';
 
 interface SlipModalProps {
   isOpen: boolean;
@@ -62,15 +63,18 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
           .from('inventory_cost_codes')
           .select('*');
         if (costCodesData) {
-          setCostCodes(costCodesData.map(doc => ({
-            id: doc.id,
-            code: doc.code,
-            name: `${doc.code} - ${doc.purpose}`,
-            classification: doc.classification,
-            subsystem: doc.subsystem,
-            purpose: doc.purpose,
-            method: doc.method
-          })));
+          setCostCodes(costCodesData.map(doc => {
+            const normalizedPurpose = normalizeCostCodePurpose(doc.purpose);
+            return {
+              id: doc.id,
+              code: doc.code,
+              name: `${doc.code} - ${normalizedPurpose}`,
+              classification: doc.classification,
+              subsystem: doc.subsystem,
+              purpose: normalizedPurpose,
+              method: doc.method
+            };
+          }));
         }
 
         // Fetch users
@@ -188,10 +192,24 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
     if (!initialLoadRef.current) {
       initialLoadRef.current = true;
       if (slip) {
+        const inferredReqIds = Array.from(
+          new Set([
+            ...(slip.requisitionIds || []),
+            ...(slip.items || []).map(i => i.requisitionId).filter(Boolean),
+          ] as string[])
+        );
+        const resolvedReceiptType =
+          type === SlipType.Receipt
+            ? (slip.receiptType || (inferredReqIds.length > 0 ? 'Theo tờ trình' : 'Nhận ngoài'))
+            : slip.receiptType;
+
         setFormData({
           ...slip,
+          receiptType: resolvedReceiptType,
+          requisitionIds: type === SlipType.Receipt ? inferredReqIds : slip.requisitionIds,
           handoverRecordUrl: slip.handoverRecordUrl || '',
         });
+        setSelectedRequisitionId(inferredReqIds[0] || '');
       } else {
         const today = new Date().toISOString().split('T')[0];
         setFormData({
@@ -203,8 +221,10 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
           type: type,
           createdBy: profile?.display_name || '',
           receiptType: type === SlipType.Receipt ? 'Theo tờ trình' : undefined,
+          requisitionIds: [],
           handoverRecordUrl: '',
         });
+        setSelectedRequisitionId('');
       }
     }
   }, [slip?.id, isOpen]);
@@ -337,17 +357,52 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
   };
 
   const handleAddItem = (initialItemId: string = '') => {
+    const safeItemId = typeof initialItemId === 'string' ? initialItemId : '';
+    const invItem = safeItemId ? items.find(i => i.id === safeItemId) : undefined;
+    const activeReqId =
+      type === SlipType.Receipt && (formData.receiptType || 'Theo tờ trình') === 'Theo tờ trình'
+        ? selectedRequisitionId || formData.requisitionIds?.[0] || ''
+        : '';
+    const activeReq = activeReqId ? requisitions.find(r => r.id === activeReqId) : undefined;
+    const matchedReqItem =
+      activeReq && safeItemId
+        ? matchSlipItemToRequisitionItem({ itemId: safeItemId, itemCode: invItem?.code }, activeReq.items || [])
+        : undefined;
+
     setFormData(prev => ({
       ...prev,
-      items: [...(prev.items || []), { 
-        itemId: initialItemId, 
-        quantity: 1,
-        ...(type === SlipType.Issue ? { 
-          issueDate: prev.date || new Date().toISOString().split('T')[0],
-          purpose: DEFAULT_PURPOSE,
-          method: DEFAULT_METHOD,
-        } : {})
-      }]
+      items: [
+        ...(prev.items || []),
+        {
+          itemId: safeItemId,
+          ...(invItem
+            ? {
+                itemCode: invItem.code,
+                itemName: invItem.name,
+                unit: invItem.unit,
+                unitPrice: invItem.unitPrice,
+              }
+            : {}),
+          quantity: 1,
+          notes: '',
+          ...(type === SlipType.Receipt && activeReqId
+            ? {
+                requisitionId: activeReqId,
+                ...(matchedReqItem?.id ? { requisitionItemId: matchedReqItem.id } : {}),
+              }
+            : {}),
+          ...(type === SlipType.Issue
+            ? {
+                issueDate: prev.date || new Date().toISOString().split('T')[0],
+                purpose: DEFAULT_PURPOSE,
+                method: DEFAULT_METHOD,
+              }
+            : {}),
+        },
+      ],
+      ...(type === SlipType.Receipt && activeReqId
+        ? { requisitionIds: Array.from(new Set([...(prev.requisitionIds || []), activeReqId])) }
+        : {}),
     }));
   };
 
@@ -370,6 +425,38 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
           newItems[index].itemName = selectedInventoryItem.name;
           newItems[index].unit = selectedInventoryItem.unit;
           newItems[index].unitPrice = selectedInventoryItem.unitPrice;
+        }
+
+        // For Receipt slips theo tờ trình: auto-link requisitionId & requisitionItemId
+        if (type === SlipType.Receipt && (prev.receiptType || 'Theo tờ trình') === 'Theo tờ trình') {
+          const targetReqId = newItems[index].requisitionId || selectedRequisitionId || prev.requisitionIds?.[0] || '';
+          if (targetReqId) {
+            const targetReq = requisitions.find(r => r.id === targetReqId);
+            if (targetReq) {
+              const matchedReqItem = matchSlipItemToRequisitionItem(
+                { itemId: value, itemCode: selectedInventoryItem?.code },
+                targetReq.items || []
+              );
+              newItems[index].requisitionId = targetReqId;
+              newItems[index].requisitionItemId = matchedReqItem?.id;
+            }
+          }
+        }
+      }
+
+      if (type === SlipType.Receipt && field === 'requisitionId') {
+        if (value) {
+          const targetReq = requisitions.find(r => r.id === value);
+          const matchedReqItem = targetReq
+            ? matchSlipItemToRequisitionItem(
+                { itemId: newItems[index].itemId, itemCode: newItems[index].itemCode },
+                targetReq.items || []
+              )
+            : undefined;
+          newItems[index].requisitionItemId = matchedReqItem?.id;
+        } else {
+          newItems[index].requisitionId = undefined;
+          newItems[index].requisitionItemId = undefined;
         }
       }
 
@@ -448,7 +535,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
     setIsSelectItemsModalOpen(true);
   };
 
-  const handleConfirmRequisitionItems = (selectedItems: {itemId: string, requisitionItemId: string, quantity: number}[]) => {
+  const handleConfirmRequisitionItems = (selectedItems: { itemId: string; requisitionItemId: string; quantity: number; notes?: string }[]) => {
     const req = requisitions.find(r => r.id === selectedRequisitionId);
     if (!req) return;
 
@@ -464,6 +551,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
         unit: invItem?.unit || reqItem?.unit || '',
         unitPrice: invItem?.unitPrice ?? reqItem?.unitPrice ?? 0,
         quantity: item.quantity,
+        notes: item.notes || '',
         requisitionItemId: item.requisitionItemId,
         requisitionId: req.id
       };
@@ -473,6 +561,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
 
     setFormData(prev => ({
       ...prev,
+      receiptType: 'Theo tờ trình',
       items: [...(prev.items || []), ...newItems],
       requisitionIds: [...new Set([...(prev.requisitionIds || []), req.id])]
     }));
@@ -499,6 +588,11 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
 
     if (formData.items.some(i => !i.itemId || i.quantity <= 0)) {
       alert('Vui lòng chọn vật tư và nhập số lượng hợp lệ.');
+      return;
+    }
+
+    if (type === SlipType.Issue && formData.items.some(i => !i.issueDate || !i.handler)) {
+      alert('Vui lòng chọn đầy đủ Ngày xuất và Người xuất cho tất cả các dòng vật tư.');
       return;
     }
 
@@ -549,14 +643,62 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
       }
 
       // Ensure all items have snapshot fields populated from inventory items
+      const effectiveReceiptType = type === SlipType.Receipt ? (formData.receiptType || 'Theo tờ trình') : undefined;
+      const fallbackReqId =
+        type === SlipType.Receipt && effectiveReceiptType === 'Theo tờ trình'
+          ? selectedRequisitionId || (formData.requisitionIds?.length === 1 ? formData.requisitionIds[0] : '')
+          : '';
+
       const itemsWithSnapshot = (formData.items || []).map(slipItem => {
         const invItem = items.find(i => i.id === slipItem.itemId);
+        let itemReqId = slipItem.requisitionId;
+        let itemReqItemId = slipItem.requisitionItemId;
+
+        if (type === SlipType.Receipt) {
+          if (effectiveReceiptType === 'Nhận ngoài') {
+            itemReqId = undefined;
+            itemReqItemId = undefined;
+          } else if (effectiveReceiptType === 'Theo tờ trình') {
+            if (!itemReqId && fallbackReqId) {
+              const fbReq = requisitions.find(r => r.id === fallbackReqId);
+              const matched = fbReq
+                ? matchSlipItemToRequisitionItem(
+                    { itemId: slipItem.itemId, itemCode: slipItem.itemCode || invItem?.code },
+                    fbReq.items || []
+                  )
+                : undefined;
+              if (matched) {
+                itemReqId = fallbackReqId;
+                itemReqItemId = matched.id;
+              }
+            } else if (itemReqId && !itemReqItemId) {
+              const linkedReq = requisitions.find(r => r.id === itemReqId);
+              const matched = linkedReq
+                ? matchSlipItemToRequisitionItem(
+                    { itemId: slipItem.itemId, itemCode: slipItem.itemCode || invItem?.code },
+                    linkedReq.items || []
+                  )
+                : undefined;
+              if (matched) itemReqItemId = matched.id;
+            }
+          }
+        }
+
         return {
           ...slipItem,
           itemCode: slipItem.itemCode || invItem?.code || '',
           itemName: slipItem.itemName || invItem?.name || '',
           unit: slipItem.unit || invItem?.unit || '',
           unitPrice: slipItem.unitPrice !== undefined ? slipItem.unitPrice : (invItem?.unitPrice ?? 0),
+          notes: slipItem.notes ?? '',
+          ...(type === SlipType.Receipt
+            ? {
+                requisitionId: itemReqId,
+                requisitionItemId: itemReqItemId,
+              }
+            : {
+                purpose: normalizeCostCodePurpose(slipItem.purpose),
+              }),
         };
       });
 
@@ -573,8 +715,12 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
 
       // Only add receiptType for Receipt slips
       if (type === SlipType.Receipt) {
-        slipData.receiptType = formData.receiptType;
-        slipData.requisitionIds = formData.requisitionIds;
+        const derivedReqIds =
+          effectiveReceiptType === 'Theo tờ trình'
+            ? Array.from(new Set(itemsWithSnapshot.map(i => i.requisitionId).filter(Boolean) as string[]))
+            : [];
+        slipData.receiptType = effectiveReceiptType;
+        slipData.requisitionIds = derivedReqIds;
         slipData.handoverRecordUrl = formData.handoverRecordUrl?.trim() || null;
       }
 
@@ -647,103 +793,18 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
 
       // *** Update Requisitions if Receipt ***
       if (type === SlipType.Receipt) {
-        console.log(`✅ [Receipt] Updating requisitions (create or edit)`);
-        const reqUpdates: Record<string, { itemId: string, reqItemId: string, quantity: number, delta: number }[]> = {};
-        
-        // Aggregate NEW items (+ delta)
-        newItems.forEach(item => {
-          if (item.requisitionId && item.requisitionItemId) {
-            if (!reqUpdates[item.requisitionId]) reqUpdates[item.requisitionId] = [];
-            const existing = reqUpdates[item.requisitionId].find(i => i.reqItemId === item.requisitionItemId);
-            if (existing) {
-              existing.quantity += item.quantity;
-              existing.delta += item.quantity;
-            } else {
-              reqUpdates[item.requisitionId].push({
-                itemId: item.itemId!,
-                reqItemId: item.requisitionItemId,
-                quantity: item.quantity,
-                delta: item.quantity
-              });
-            }
-          }
-        });
+        console.log(`✅ [Receipt] Reconciling affected requisitions from database`);
+        const affectedReqIds = Array.from(
+          new Set([
+            ...(oldSlip?.requisitionIds || []),
+            ...oldItems.map(i => i.requisitionId).filter(Boolean),
+            ...(slipData.requisitionIds || []),
+            ...newItems.map(i => i.requisitionId).filter(Boolean),
+          ] as string[])
+        );
 
-        // Aggregate OLD items (- delta) if editing
-        if (slip?.id) {
-          oldItems.forEach(item => {
-            if (item.requisitionId && item.requisitionItemId) {
-              if (!reqUpdates[item.requisitionId]) reqUpdates[item.requisitionId] = [];
-              const existing = reqUpdates[item.requisitionId].find(i => i.reqItemId === item.requisitionItemId);
-              if (existing) {
-                existing.delta -= item.quantity;
-              } else {
-                reqUpdates[item.requisitionId].push({
-                  itemId: item.itemId!,
-                  reqItemId: item.requisitionItemId,
-                  quantity: 0,
-                  delta: -item.quantity
-                });
-              }
-            }
-          });
-        }
-
-        // Apply deltas to Requisitions
-        for (const reqId of Object.keys(reqUpdates)) {
-          const req = requisitions.find(r => r.id === reqId);
-          if (req) {
-            console.log(`🔄 [Receipt] Updating requisition ${req.code} with deltas:`, reqUpdates[reqId]);
-            let allCompleted = true;
-            let anyReceived = false;
-            
-            const updatedItems = req.items.map((reqItem, reqItemIdx) => {
-              let updateMatch = null;
-              if (reqItem.id) {
-                updateMatch = reqUpdates[reqId].find(i => i.reqItemId === reqItem.id);
-              }
-              if (!updateMatch) {
-                updateMatch = reqUpdates[reqId].find(i => {
-                  const isIndexBased = /^\d+$/.test(i.reqItemId);
-                  return isIndexBased && parseInt(i.reqItemId) === reqItemIdx;
-                });
-              }
-              if (!updateMatch) {
-                updateMatch = reqUpdates[reqId].find(i => i.itemId === reqItem.itemId);
-              }
-
-              if (updateMatch && updateMatch.delta !== 0) {
-                const newReceived = Math.max(0, (reqItem.receivedQuantity || 0) + updateMatch.delta);
-                const newStatus = newReceived >= reqItem.requestedQuantity ? RequisitionItemStatus.Completed : RequisitionItemStatus.Pending;
-                if (newStatus !== RequisitionItemStatus.Completed) allCompleted = false;
-                if (newReceived > 0) anyReceived = true;
-                return { ...reqItem, receivedQuantity: newReceived, itemStatus: newStatus };
-              }
-              
-              if (reqItem.itemStatus !== RequisitionItemStatus.Completed) allCompleted = false;
-              if ((reqItem.receivedQuantity || 0) > 0) anyReceived = true;
-              return reqItem;
-            });
-
-            let newReqStatus = RequisitionStatus.New;
-            if (allCompleted) newReqStatus = RequisitionStatus.Fulfilled;
-            else if (anyReceived) newReqStatus = RequisitionStatus.PartiallyFulfilled;
-
-            const reqUpdateData = {
-              items: updatedItems,
-              status: newReqStatus
-            };
-            const dbUpdateData = requisitionToDatabase(reqUpdateData);
-            const { error } = await supabase
-              .from('inventory_requisitions')
-              .update(dbUpdateData)
-              .eq('id', reqId);
-            if (error) {
-              console.error(`❌ [Receipt] Error updating requisition ${reqId}:`, error);
-              throw error;
-            }
-            console.log(`✅ [Receipt] Requisition ${req.code} updated successfully`);
-          }
+        for (const reqId of affectedReqIds) {
+          await syncRequisitionWithReceiptSlips(supabase, reqId);
         }
       }
 
@@ -923,7 +984,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
     ...costCodes.map(c => c.subsystem)
   ].filter(Boolean)));
   const uniqueMethods = Array.from(new Set([DEFAULT_METHOD, ...costCodes.map(c => c.method).filter(Boolean)]));
-  const uniquePurposes = Array.from(new Set([DEFAULT_PURPOSE, ...costCodes.map(c => c.purpose).filter(Boolean)]));
+  const uniquePurposes = Array.from(new Set([DEFAULT_PURPOSE, ...costCodes.map(c => normalizeCostCodePurpose(c.purpose)).filter(Boolean)]));
 
   const scrollToSelectedOption = () => {
     const tryScroll = () => {
@@ -976,8 +1037,8 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
     menuPortal: (base: any) => ({ ...base, zIndex: 9999 }),
     menu: (base: any) => ({
       ...base,
-      minWidth: '420px',
-      maxWidth: '650px',
+      minWidth: 'min(420px, 90vw)',
+      maxWidth: 'min(650px, 95vw)',
       zIndex: 9999,
       boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1)',
     }),
@@ -1023,10 +1084,10 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
 
   return (
     <>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-        <div className="bg-white rounded-xl shadow-xl w-full max-w-[95vw] md:max-w-[90vw] max-h-[90vh] flex flex-col">
-        <div className="flex justify-between items-center p-6 border-b border-gray-100 flex-shrink-0">
-          <h2 className="text-xl font-bold text-gray-900">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4">
+        <div className="bg-white rounded-xl shadow-xl w-full max-w-[96vw] md:max-w-[90vw] max-h-[92vh] flex flex-col">
+        <div className="flex justify-between items-center p-4 sm:p-6 border-b border-gray-100 flex-shrink-0">
+          <h2 className="text-lg sm:text-xl font-bold text-gray-900">
             {slip ? (type === SlipType.Receipt ? 'Cập nhật Phiếu Nhập' : 'Cập nhật Phiếu Xuất') : (type === SlipType.Receipt ? 'Tạo Phiếu Nhập mới' : 'Tạo Phiếu Xuất mới')}
           </h2>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 transition-colors">
@@ -1034,7 +1095,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           {isFormDisabled() && (
             <div className="mb-4 p-4 bg-amber-50 border border-amber-200 rounded-lg flex gap-3">
               <div className="flex-shrink-0 pt-0.5">
@@ -1169,18 +1230,29 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                     </select>
                   </div>
                   
-                  {formData.receiptType === 'Theo tờ trình' && (
+                  {(formData.receiptType || 'Theo tờ trình') === 'Theo tờ trình' && (
                     <div className="col-span-1 sm:col-span-2 p-4 bg-indigo-50 border border-indigo-100 rounded-lg">
                       <label className="block text-sm font-medium text-indigo-900 mb-2">Chọn tờ trình mua sắm</label>
                       <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
                         <select
                           value={selectedRequisitionId}
                           onChange={(e) => setSelectedRequisitionId(e.target.value)}
-                          className="flex-1 px-4 py-2 border border-indigo-200 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
+                          disabled={isFormDisabled()}
+                          className="flex-1 px-4 py-2 border border-indigo-200 bg-white rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all disabled:bg-gray-100"
                         >
                           <option value="">-- Chọn tờ trình chưa hoàn thành --</option>
                           {requisitions
-                            .filter(r => r.status !== RequisitionStatus.Closed && r.status !== RequisitionStatus.Rejected && r.status !== RequisitionStatus.Fulfilled)
+                            .filter(r => {
+                              const alreadyLinked =
+                                formData.requisitionIds?.includes(r.id) ||
+                                formData.items?.some(i => i.requisitionId === r.id);
+                              return (
+                                alreadyLinked ||
+                                (r.status !== RequisitionStatus.Closed &&
+                                  r.status !== RequisitionStatus.Rejected &&
+                                  r.status !== RequisitionStatus.Fulfilled)
+                              );
+                            })
                             .map(req => (
                               <option key={req.id} value={req.id}>{req.code} - {req.purpose}</option>
                             ))}
@@ -1189,7 +1261,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                           type="button"
                           onClick={handleAddFromRequisition}
                           disabled={!selectedRequisitionId || isFormDisabled()}
-                          className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                          className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                         >
                           Thêm vật tư
                         </button>
@@ -1214,7 +1286,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                   </button>
                   <button
                     type="button"
-                    onClick={handleAddItem}
+                    onClick={() => handleAddItem()}
                     disabled={isFormDisabled()}
                     className="flex items-center gap-2 px-3 py-1.5 text-sm bg-indigo-50 text-indigo-600 rounded-lg hover:bg-indigo-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   >
@@ -1224,18 +1296,23 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                 </div>
               </div>
 
-              <div className="border border-gray-200 rounded-lg overflow-x-auto">
+              {/* Desktop Table View */}
+              <div className="hidden md:block border border-gray-200 rounded-lg overflow-x-auto">
                 <table className="w-full text-left whitespace-nowrap">
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr>
                       {type === SlipType.Receipt ? (
                         <>
                           <th className="p-3 text-sm font-medium text-gray-600 min-w-[150px]">Mã vật tư</th>
-                          <th className="p-3 text-sm font-medium text-gray-600 min-w-[320px]">Tên vật tư</th>
+                          <th className="p-3 text-sm font-medium text-gray-600 min-w-[280px]">Tên vật tư</th>
                           <th className="p-3 text-sm font-medium text-gray-600 w-24">Đơn vị</th>
-                          <th className="p-3 text-sm font-medium text-gray-600 w-32">Số lượng</th>
-                          <th className="p-3 text-sm font-medium text-gray-600 w-32">Đơn giá</th>
+                          <th className="p-3 text-sm font-medium text-gray-600 w-28">Số lượng</th>
+                          <th className="p-3 text-sm font-medium text-gray-600 w-28">Đơn giá</th>
                           <th className="p-3 text-sm font-medium text-gray-600 w-32">Thành tiền</th>
+                          {(formData.receiptType || 'Theo tờ trình') === 'Theo tờ trình' && (
+                            <th className="p-3 text-sm font-medium text-gray-600 min-w-[170px]">Tờ trình</th>
+                          )}
+                          <th className="p-3 text-sm font-medium text-gray-600 min-w-[180px]">Ghi chú</th>
                         </>
                       ) : (
                         <>
@@ -1280,8 +1357,8 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                                 menuPortalTarget={document.body}
                                 classNamePrefix="react-select"
                                 onMenuOpen={scrollToSelectedOption}
+                                isDisabled={isFormDisabled()}
                                 isClearable
-                                required
                               />
                             </td>
                             <td className="p-3">
@@ -1295,8 +1372,8 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                                 menuPortalTarget={document.body}
                                 classNamePrefix="react-select"
                                 onMenuOpen={scrollToSelectedOption}
+                                isDisabled={isFormDisabled()}
                                 isClearable
-                                required
                               />
                             </td>
                             <td className="p-3 text-gray-600">
@@ -1308,8 +1385,8 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                                 min="1"
                                 value={item.quantity}
                                 onChange={(e) => handleItemChange(index, 'quantity', Number(e.target.value))}
-                                className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none"
-                                required
+                                disabled={isFormDisabled()}
+                                className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none disabled:bg-gray-100"
                               />
                             </td>
                             <td className="p-3 text-gray-600">
@@ -1317,6 +1394,33 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                             </td>
                             <td className="p-3 font-medium text-indigo-600">
                               {totalPrice.toLocaleString('vi-VN')} ₫
+                            </td>
+                            {(formData.receiptType || 'Theo tờ trình') === 'Theo tờ trình' && (
+                              <td className="p-3">
+                                <select
+                                  value={item.requisitionId || ''}
+                                  onChange={(e) => handleItemChange(index, 'requisitionId', e.target.value)}
+                                  disabled={isFormDisabled()}
+                                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded-md text-xs focus:ring-2 focus:ring-indigo-500 outline-none disabled:bg-gray-100"
+                                >
+                                  <option value="">Nhận ngoài</option>
+                                  {requisitions.map(req => (
+                                    <option key={req.id} value={req.id}>
+                                      {req.code}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                            )}
+                            <td className="p-3">
+                              <input
+                                type="text"
+                                value={item.notes || ''}
+                                onChange={(e) => handleItemChange(index, 'notes', e.target.value)}
+                                disabled={isFormDisabled()}
+                                className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none disabled:bg-gray-100"
+                                placeholder="Ghi chú..."
+                              />
                             </td>
                           </>
                         ) : (
@@ -1334,7 +1438,6 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                                 classNamePrefix="react-select"
                                 onMenuOpen={scrollToSelectedOption}
                                 isClearable
-                                required
                               />
                               {/* Show computed stock beneath select, red if zero */}
                               {item.itemId && (() => {
@@ -1351,7 +1454,6 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                                 value={item.quantity}
                                 onChange={(e) => handleItemChange(index, 'quantity', Number(e.target.value))}
                                 className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none"
-                                required
                               />
                             </td>
                             <td className="p-3 text-gray-600">
@@ -1372,7 +1474,6 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                                     ? 'border-red-500 text-red-600'
                                     : 'border-gray-300'
                                 }`}
-                                required
                               />
                               {item.issueDate && formData.date && 
                                (getWeekNumber(item.issueDate).week !== getWeekNumber(formData.date).week || 
@@ -1385,7 +1486,6 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                                 value={item.handler || ''}
                                 onChange={(e) => handleItemChange(index, 'handler', e.target.value)}
                                 className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none"
-                                required
                               >
                                 <option value="">-- Chọn người xuất --</option>
                                 {users.map(u => (
@@ -1482,13 +1582,271 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                     })}
                     {(!formData.items || formData.items.length === 0) && (
                       <tr>
-                        <td colSpan={type === SlipType.Receipt ? 7 : 12} className="p-6 text-center text-gray-500">
+                        <td colSpan={type === SlipType.Receipt ? ((formData.receiptType || 'Theo tờ trình') === 'Theo tờ trình' ? 9 : 8) : 12} className="p-6 text-center text-gray-500">
                           Chưa có vật tư nào. Hãy thêm vật tư.
                         </td>
                       </tr>
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Mobile Card View */}
+              <div className="md:hidden space-y-3">
+                {(!formData.items || formData.items.length === 0) ? (
+                  <div className="p-6 text-center text-gray-500 border border-gray-200 rounded-lg bg-gray-50">
+                    Chưa có vật tư nào. Hãy thêm vật tư.
+                  </div>
+                ) : (
+                  formData.items.map((item, index) => {
+                    const inventoryItem = items.find(i => i.id === item.itemId);
+                    const unitPrice = inventoryItem?.unitPrice || 0;
+                    const totalPrice = item.quantity * unitPrice;
+
+                    return (
+                      <div key={index} className="p-3.5 border border-gray-200 rounded-xl bg-white shadow-xs space-y-3">
+                        <div className="flex items-center justify-between border-b border-gray-100 pb-2">
+                          <span className="text-xs font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
+                            Vật tư #{index + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveItem(index)}
+                            disabled={isFormDisabled()}
+                            className="p-1.5 text-red-500 hover:bg-red-50 rounded-md disabled:opacity-50"
+                            title="Xóa dòng"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+
+                        {type === SlipType.Receipt ? (
+                          <>
+                            <div>
+                              <label className="block text-xs font-medium text-gray-600 mb-1">Mã / Tên vật tư</label>
+                              <Select
+                                options={itemOptions}
+                                value={itemOptions.find(opt => opt.value === item.itemId) || null}
+                                onChange={(selected) => handleItemChange(index, 'itemId', selected?.value || '')}
+                                placeholder="-- Tìm hoặc chọn vật tư --"
+                                styles={selectStyles}
+                                filterOption={filterSelectOption}
+                                menuPortalTarget={document.body}
+                                formatOptionLabel={formatItemOptionLabel}
+                                classNamePrefix="react-select"
+                                onMenuOpen={scrollToSelectedOption}
+                                isDisabled={isFormDisabled()}
+                                isClearable
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">
+                                  Số lượng ({inventoryItem?.unit || item.unit || '-'})
+                                </label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={item.quantity}
+                                  onChange={(e) => handleItemChange(index, 'quantity', Number(e.target.value))}
+                                  disabled={isFormDisabled()}
+                                  className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm disabled:bg-gray-100"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">Thành tiền</label>
+                                <div className="px-3 py-1.5 bg-gray-50 border border-gray-200 rounded-md text-sm font-semibold text-indigo-600">
+                                  {totalPrice.toLocaleString('vi-VN')} ₫
+                                </div>
+                              </div>
+                            </div>
+
+                            {(formData.receiptType || 'Theo tờ trình') === 'Theo tờ trình' && (
+                              <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">Tờ trình liên kết</label>
+                                <select
+                                  value={item.requisitionId || ''}
+                                  onChange={(e) => handleItemChange(index, 'requisitionId', e.target.value)}
+                                  disabled={isFormDisabled()}
+                                  className="w-full px-3 py-1.5 border border-gray-300 rounded-md text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:bg-gray-100"
+                                >
+                                  <option value="">Nhận ngoài</option>
+                                  {requisitions.map(req => (
+                                    <option key={req.id} value={req.id}>
+                                      {req.code} - {req.purpose}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                            <div>
+                              <label className="block text-xs font-medium text-gray-600 mb-1">Ghi chú</label>
+                              <input
+                                type="text"
+                                value={item.notes || ''}
+                                onChange={(e) => handleItemChange(index, 'notes', e.target.value)}
+                                disabled={isFormDisabled()}
+                                className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm disabled:bg-gray-100"
+                                placeholder="Nhập ghi chú nhận vật tư..."
+                              />
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div>
+                              <label className="block text-xs font-medium text-gray-600 mb-1">Vật tư</label>
+                              <Select
+                                options={itemOptions}
+                                value={itemOptions.find(opt => opt.value === item.itemId) || null}
+                                onChange={(selected) => handleItemChange(index, 'itemId', selected?.value || '')}
+                                placeholder="-- Tìm hoặc chọn vật tư --"
+                                styles={selectStyles}
+                                filterOption={filterSelectOption}
+                                menuPortalTarget={document.body}
+                                formatOptionLabel={formatItemOptionLabel}
+                                classNamePrefix="react-select"
+                                onMenuOpen={scrollToSelectedOption}
+                                isDisabled={isFormDisabled()}
+                                isClearable
+                              />
+                              {item.itemId && (() => {
+                                const avail = getAvailableQty(item.itemId);
+                                return (
+                                  <p className={avail <= 0 ? 'text-xs text-red-600 mt-1' : 'text-xs text-gray-600 mt-1'}>
+                                    Tồn kho: {avail}
+                                  </p>
+                                );
+                              })()}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">Số lượng</label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={item.quantity}
+                                  onChange={(e) => handleItemChange(index, 'quantity', Number(e.target.value))}
+                                  disabled={isFormDisabled()}
+                                  className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">Ngày xuất</label>
+                                <input
+                                  type="date"
+                                  value={item.issueDate || ''}
+                                  onChange={(e) => handleItemChange(index, 'issueDate', e.target.value)}
+                                  disabled={isFormDisabled()}
+                                  className="w-full px-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">Người xuất</label>
+                                <select
+                                  value={item.handler || ''}
+                                  onChange={(e) => handleItemChange(index, 'handler', e.target.value)}
+                                  disabled={isFormDisabled()}
+                                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded-md text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
+                                >
+                                  <option value="">-- Chọn --</option>
+                                  {users.map(u => (
+                                    <option key={u.id} value={u.name}>{u.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">Hệ thống</label>
+                                <select
+                                  value={item.subsystem || ''}
+                                  onChange={(e) => handleItemChange(index, 'subsystem', e.target.value)}
+                                  disabled={isFormDisabled()}
+                                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded-md text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
+                                >
+                                  <option value="">-- Phân hệ --</option>
+                                  {combinedSubsystems.map(sub => (
+                                    <option key={sub} value={sub}>{sub}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            {showCostCodeDetails && (
+                              <div className="grid grid-cols-2 gap-2.5">
+                                <div>
+                                  <label className="block text-xs font-medium text-gray-600 mb-1">Mục đích</label>
+                                  <select
+                                    value={item.purpose || DEFAULT_PURPOSE}
+                                    onChange={(e) => handleItemChange(index, 'purpose', e.target.value)}
+                                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-md text-xs"
+                                  >
+                                    <option value="">-- Mục đích --</option>
+                                    {uniquePurposes.map(p => (
+                                      <option key={p} value={p}>{p}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-medium text-gray-600 mb-1">Phương thức</label>
+                                  <select
+                                    value={item.method || DEFAULT_METHOD}
+                                    onChange={(e) => handleItemChange(index, 'method', e.target.value)}
+                                    className="w-full px-2.5 py-1.5 border border-gray-300 rounded-md text-xs"
+                                  >
+                                    <option value="">-- Phương thức --</option>
+                                    {uniqueMethods.map(m => (
+                                      <option key={m} value={m}>{m}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+                            )}
+
+                            <div>
+                              <div className="flex justify-between items-center mb-1">
+                                <label className="block text-xs font-medium text-gray-600">Mã chi phí</label>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowCostCodeDetails(!showCostCodeDetails)}
+                                  className="inline-flex items-center gap-1 text-xs text-indigo-600 font-medium"
+                                >
+                                  <Edit2 size={11} />
+                                  <span>{showCostCodeDetails ? 'Ẩn chi tiết' : 'Sửa mã chi phí'}</span>
+                                </button>
+                              </div>
+                              <select
+                                value={item.costCode || ''}
+                                onChange={(e) => handleItemChange(index, 'costCode', e.target.value)}
+                                className="w-full px-3 py-1.5 border border-gray-300 rounded-md text-sm font-medium text-gray-800"
+                              >
+                                <option value="">-- Chọn mã chi phí --</option>
+                                {costCodes.map(cc => (
+                                  <option key={cc.id} value={cc.code}>{cc.code} - {cc.classification || cc.purpose}</option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-xs font-medium text-gray-600 mb-1">Ghi chú</label>
+                              <input
+                                type="text"
+                                value={item.notes || ''}
+                                onChange={(e) => handleItemChange(index, 'notes', e.target.value)}
+                                className="w-full px-3 py-1.5 border border-gray-300 rounded-md text-sm"
+                                placeholder="Ghi chú..."
+                              />
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
               </div>
               
               <div className="mt-4 flex justify-end">

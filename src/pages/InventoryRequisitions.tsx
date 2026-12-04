@@ -155,7 +155,8 @@ export const InventoryRequisitions: React.FC = () => {
 
     const req = requisitions.find(r => r.id === id);
     const relatedSlips = slips.filter(slip =>
-      slip.requisition_ids && slip.requisition_ids.includes(id)
+      (slip.requisitionIds && slip.requisitionIds.includes(id)) ||
+      (slip.items && slip.items.some(i => i.requisitionId === id))
     );
 
     const relatedSlipsText = relatedSlips.length > 0
