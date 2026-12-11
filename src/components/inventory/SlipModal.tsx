@@ -1415,7 +1415,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                               />
                             </td>
                             <td className="p-3 text-gray-600">
-                              {inventoryItem?.unit || '-'}
+                              {item.unit || inventoryItem?.unit || '-'}
                             </td>
                             <td className="p-3">
                               <input
@@ -1681,7 +1681,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                             <div className="grid grid-cols-2 gap-2.5">
                               <div>
                                 <label className="block text-xs font-medium text-gray-600 mb-1">
-                                  Số lượng ({inventoryItem?.unit || item.unit || '-'})
+                                  Số lượng ({item.unit || inventoryItem?.unit || '-'})
                                 </label>
                                 <input
                                   type="number"

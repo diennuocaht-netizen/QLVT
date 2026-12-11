@@ -3,6 +3,7 @@ import { X, FileText, Download } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Requisition, RequisitionItem, RequisitionItemStatus, Item } from '../../types/inventory';
 import { supabase } from '../../supabase-client';
+import { fetchAllItems } from '../../utils/fetchHelpers';
 import { itemFromDatabase } from '../../utils/dataTransform';
 
 interface DetailRequisitionModalProps {
@@ -106,8 +107,7 @@ export const DetailRequisitionModal: React.FC<DetailRequisitionModalProps> = ({ 
     let channel: any;
     const loadAndSubscribe = async () => {
       // Load initial data
-      
-        const { data, error } = await supabase.from('inventory_items').select('*');
+      const { data } = await fetchAllItems(supabase);
 
       if (data) setItems(data.map((item: any) => itemFromDatabase(item)) as Item[]);
 
@@ -117,40 +117,37 @@ export const DetailRequisitionModal: React.FC<DetailRequisitionModalProps> = ({ 
         .on('postgres_changes',
           { event: '*', schema: 'public', table: 'inventory_items' },
           () => {
-            
-
-
-              supabase.from('inventory_items').select('*').then
-(({ data }) => {
-              if (data) setItems(data.map((item: any) => itemFromDatabase(item)) as Item[]);
+            fetchAllItems(supabase).then(({ data: updated }) => {
+              if (updated) setItems(updated.map((item: any) => itemFromDatabase(item)) as Item[]);
             });
           }
         )
         .subscribe();
     };
     loadAndSubscribe();
-      return () => {
-        if (channel) supabase.removeChannel(channel);
-      };
-    }, [requisition?.id]);
+    return () => {
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [requisition?.id]);
 
   if (!isOpen || !requisition) return null;
 
   const getItemName = (itemId: string, itemObj?: any) => {
-      console.log('DetailRequisitionModal getting name for', itemId, 'from items:', items.map(i => i.id));
-
-    if (itemObj?.itemName) return itemObj.itemName;
+    const rawName = itemObj?.itemName || itemObj?.item_name;
+    if (rawName) return rawName;
     const byId = items.find(i => i.id === itemId);
     if (byId?.name) return byId.name;
-    if (itemObj?.itemCode) {
-      const byCode = items.find(i => i.code === itemObj.itemCode);
+    const rawCode = itemObj?.itemCode || itemObj?.item_code;
+    if (rawCode) {
+      const byCode = items.find(i => i.code === rawCode);
       if (byCode?.name) return byCode.name;
     }
-    return `[Đã xóa] ${itemObj?.itemCode || itemId}`;
+    return `[Đã xóa] ${rawCode || itemId}`;
   };
 
   const getItemCode = (itemId: string, itemObj?: any) => {
-    if (itemObj?.itemCode) return itemObj.itemCode;
+    const rawCode = itemObj?.itemCode || itemObj?.item_code;
+    if (rawCode) return rawCode;
     const byId = items.find(i => i.id === itemId);
     if (byId?.code) return byId.code;
     return '-';
@@ -160,8 +157,9 @@ export const DetailRequisitionModal: React.FC<DetailRequisitionModalProps> = ({ 
     if (itemObj?.unit) return itemObj.unit;
     const byId = items.find(i => i.id === itemId);
     if (byId?.unit) return byId.unit;
-    if (itemObj?.itemCode) {
-      const byCode = items.find(i => i.code === itemObj.itemCode);
+    const rawCode = itemObj?.itemCode || itemObj?.item_code;
+    if (rawCode) {
+      const byCode = items.find(i => i.code === rawCode);
       if (byCode?.unit) return byCode.unit;
     }
     return '-';
