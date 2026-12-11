@@ -82,13 +82,11 @@ export function doesLineMatchItem(
 ): boolean {
   if (!line || typeof line !== 'object') return false;
   const lineItemId = line.item_id ?? line.itemId;
-  if (lineItemId && target.id) {
-    if (String(lineItemId) === String(target.id)) return true;
-    // Different explicit item ID -> never overwrite another item
-    return false;
+  if (lineItemId && target.id && String(lineItemId) === String(target.id)) {
+    return true;
   }
 
-  // Fallback for legacy lines without item_id: match by previousCode or current code
+  // Fallback by unique item code (covers legacy lines without item_id or re-created master items)
   const lineCode = normalizeCode(line.item_code ?? line.itemCode);
   if (!lineCode) return false;
 
@@ -196,11 +194,18 @@ async function fetchAllRows<T = any>(
   return allRows;
 }
 
-const isReceiptType = (type?: string | null): boolean =>
-  type === 'Nhập kho' || type === 'receipt';
+const normalizeType = (type?: string | null): string =>
+  (type || '').trim().toLowerCase();
 
-const isIssueType = (type?: string | null): boolean =>
-  type === 'Xuất kho' || type === 'issue';
+const isReceiptType = (type?: string | null): boolean => {
+  const t = normalizeType(type);
+  return t === 'receipt' || t === 'nhập kho' || t === 'phiếu nhập';
+};
+
+const isIssueType = (type?: string | null): boolean => {
+  const t = normalizeType(type);
+  return t === 'issue' || t === 'xuất kho' || t === 'phiếu xuất';
+};
 
 /**
  * Preview how many slips and requisitions would be updated by the sync options.
