@@ -29,6 +29,16 @@ export type ModuleKey =
 
 export type PermissionAction = 'view' | 'create' | 'edit' | 'delete' | 'approve' | 'unlock' | 'export';
 
+/**
+ * Các quyền đặc biệt CHỈ Chủ sở hữu (Owner) mới có quyền phân quyền / thu hồi cho tài khoản khác.
+ * Cụ thể: quyền sửa/mở khóa các phiếu đã đóng, đã duyệt, đã khóa, đã chốt.
+ */
+export const OWNER_ONLY_ASSIGNABLE_ACTIONS: PermissionAction[] = ['unlock'];
+
+export function isOwnerOnlyAssignableAction(action: PermissionAction): boolean {
+  return OWNER_ONLY_ASSIGNABLE_ACTIONS.includes(action);
+}
+
 export type ModulePermissions = Partial<Record<PermissionAction, boolean>>;
 
 export type UserPermissions = Partial<Record<ModuleKey, ModulePermissions>>;
@@ -63,7 +73,7 @@ export const MODULES: ModuleDefinition[] = [
   {
     key: 'inventory_receipts',
     label: 'Phiếu Nhập kho',
-    description: 'Lập phiếu nhập, duyệt, sửa, xóa, mở khóa phiếu đã hoàn thành',
+    description: 'Lập phiếu nhập, duyệt, sửa, xóa; mở khóa & sửa phiếu đã đóng (chỉ Owner phân quyền)',
     group: 'inventory',
     path: '/inventory/receipts',
     actions: ['view', 'create', 'edit', 'delete', 'unlock'],
@@ -71,7 +81,7 @@ export const MODULES: ModuleDefinition[] = [
   {
     key: 'inventory_issues',
     label: 'Phiếu Xuất kho',
-    description: 'Lập phiếu xuất, sửa, xóa, mở khóa phiếu đã hoàn thành',
+    description: 'Lập phiếu xuất, sửa, xóa; mở khóa & sửa phiếu đã khóa/hoàn thành (chỉ Owner phân quyền)',
     group: 'inventory',
     path: '/inventory/issues',
     actions: ['view', 'create', 'edit', 'delete', 'unlock'],
@@ -79,26 +89,26 @@ export const MODULES: ModuleDefinition[] = [
   {
     key: 'inventory_requisitions',
     label: 'Tờ trình mua sắm',
-    description: 'Lập tờ trình, điều chỉnh, xóa, phê duyệt tờ trình',
+    description: 'Lập tờ trình, điều chỉnh, xóa, phê duyệt; mở khóa & sửa tờ trình đã duyệt/đóng (chỉ Owner phân quyền)',
     group: 'inventory',
     path: '/inventory/requisitions',
-    actions: ['view', 'create', 'edit', 'delete', 'approve'],
+    actions: ['view', 'create', 'edit', 'delete', 'approve', 'unlock'],
   },
   {
     key: 'inventory_audits',
     label: 'Kiểm kê kho',
-    description: 'Tạo đợt kiểm kê, cập nhật số liệu thực tế, chốt đợt kiểm kê',
+    description: 'Tạo đợt kiểm kê, cập nhật số liệu thực tế; mở khóa & sửa phiếu đã hoàn thành (chỉ Owner phân quyền)',
     group: 'inventory',
     path: '/inventory/audits',
-    actions: ['view', 'create', 'edit', 'delete'],
+    actions: ['view', 'create', 'edit', 'delete', 'unlock'],
   },
   {
     key: 'inventory_reconciliations',
     label: 'Đối soát Bravo',
-    description: 'Import file kiểm kê từ Bravo, đối chiếu tồn kho và xử lý chênh lệch',
+    description: 'Import file kiểm kê từ Bravo, đối chiếu tồn kho; mở khóa & sửa kỳ đã chốt (chỉ Owner phân quyền)',
     group: 'inventory',
     path: '/inventory/reconciliations',
-    actions: ['view', 'create', 'edit', 'delete'],
+    actions: ['view', 'create', 'edit', 'delete', 'unlock'],
   },
   {
     key: 'inventory_settings',
@@ -262,8 +272,14 @@ export function canManageTargetUser(
  * Trả về quyền mặc định theo Role (để fallback tương thích ngược)
  */
 function getRoleFallback(role: Role, module: ModuleKey, action: PermissionAction): boolean {
+  // Quyền mở khóa / sửa phiếu đã đóng, đã duyệt, đã khóa KHÔNG BAO GIỜ cấp mặc định qua role.
+  // Chỉ Owner luôn có sẵn; các tài khoản khác bắt buộc phải được Owner cấp tường minh.
+  if (isOwnerOnlyAssignableAction(action)) {
+    return false;
+  }
+
   if (role === 'admin') {
-    // Admin mặc định full quyền mọi thứ
+    // Admin mặc định full quyền các thao tác thường (trừ các quyền chỉ Owner phân quyền)
     return true;
   }
 
@@ -271,9 +287,8 @@ function getRoleFallback(role: Role, module: ModuleKey, action: PermissionAction
     // Manager không được vào trang Quản trị người dùng
     if (module === 'admin_users') return false;
 
-    // Manager có quyền xem, tạo, sửa, duyệt, mở khóa, xuất
+    // Manager có quyền xem, tạo, sửa, duyệt, xuất (không có xóa & không có mở khóa phiếu đã chốt)
     if (action === 'delete') {
-      // Trong code cũ, delete hầu hết chỉ dành cho admin
       return false;
     }
     return true;
@@ -350,21 +365,24 @@ export function canAccessPath(profile: UserProfile | null | undefined, path: str
 export const PERMISSION_PRESETS: Record<string, { label: string; description: string; permissions: UserPermissions }> = {
   admin: {
     label: 'Quản trị viên (Admin)',
-    description: 'Toàn quyền thao tác trên tất cả các phân hệ của hệ thống',
+    description: 'Toàn quyền thao tác thường trên tất cả phân hệ (quyền sửa phiếu đã đóng/khóa do Owner cấp riêng)',
     permissions: MODULES.reduce((acc, m) => {
-      acc[m.key] = m.actions.reduce((actAcc, a) => ({ ...actAcc, [a]: true }), {});
+      acc[m.key] = m.actions.reduce(
+        (actAcc, a) => ({ ...actAcc, [a]: !isOwnerOnlyAssignableAction(a) }),
+        {}
+      );
       return acc;
     }, {} as UserPermissions),
   },
   manager: {
     label: 'Quản lý (Manager)',
-    description: 'Xem, tạo, sửa, phê duyệt và mở khóa trên các phân hệ nghiệp vụ; hạn chế xóa',
+    description: 'Xem, tạo, sửa, phê duyệt trên các phân hệ nghiệp vụ; hạn chế xóa và không tự mở khóa phiếu đã chốt',
     permissions: MODULES.reduce((acc, m) => {
       if (m.key === 'admin_users') {
         acc[m.key] = { view: false, create: false, edit: false, delete: false };
       } else {
         acc[m.key] = m.actions.reduce((actAcc, a) => {
-          actAcc[a] = a !== 'delete';
+          actAcc[a] = a !== 'delete' && !isOwnerOnlyAssignableAction(a);
           return actAcc;
         }, {} as ModulePermissions);
       }
@@ -373,10 +391,13 @@ export const PERMISSION_PRESETS: Record<string, { label: string; description: st
   },
   warehouse_keeper: {
     label: 'Thủ kho (Warehouse Keeper)',
-    description: 'Toàn quyền Thêm/Sửa/Xóa phân hệ Kho & Vật tư; chỉ xem các phân hệ khác',
+    description: 'Toàn quyền Thêm/Sửa/Xóa phân hệ Kho & Vật tư (trừ sửa phiếu đã chốt); chỉ xem các phân hệ khác',
     permissions: MODULES.reduce((acc, m) => {
       if (m.group === 'inventory') {
-        acc[m.key] = m.actions.reduce((actAcc, a) => ({ ...actAcc, [a]: true }), {});
+        acc[m.key] = m.actions.reduce(
+          (actAcc, a) => ({ ...actAcc, [a]: !isOwnerOnlyAssignableAction(a) }),
+          {}
+        );
       } else if (m.key === 'admin_users') {
         acc[m.key] = { view: false, create: false, edit: false, delete: false };
       } else {
@@ -444,3 +465,34 @@ export const PRESET_DEFAULT_ROLES: Record<string, Role> = {
   shift_leader: 'manager',
   viewer: 'viewer',
 };
+
+/**
+ * Bảo vệ các quyền chỉ Owner mới được phép phân quyền khi lưu phân quyền từ giao diện quản trị.
+ * Nếu người thao tác KHÔNG phải Owner: giữ nguyên giá trị cũ của các quyền thuộc OWNER_ONLY_ASSIGNABLE_ACTIONS
+ * trên tài khoản đích (không cho cấp thêm và không cho thu hồi).
+ */
+export function sanitizePermissionsForAssigner(
+  assigner: UserProfile | null | undefined,
+  nextPermissions: UserPermissions,
+  existingTargetPermissions?: UserPermissions | null
+): UserPermissions {
+  const cloned: UserPermissions = JSON.parse(JSON.stringify(nextPermissions || {}));
+  if (isOwner(assigner)) {
+    return cloned;
+  }
+
+  for (const mod of MODULES) {
+    const restrictedInMod = mod.actions.filter(isOwnerOnlyAssignableAction);
+    if (restrictedInMod.length === 0) continue;
+
+    if (!cloned[mod.key]) {
+      cloned[mod.key] = {};
+    }
+    for (const action of restrictedInMod) {
+      const existingVal = existingTargetPermissions?.[mod.key]?.[action];
+      cloned[mod.key]![action] = existingVal === true;
+    }
+  }
+
+  return cloned;
+}

@@ -4,6 +4,7 @@ import Select from 'react-select';
 import { InventorySlip, SlipType, InventorySlipItem, Item, Requisition, RequisitionStatus, RequisitionItemStatus } from '../../types/inventory';
 import { supabase } from '../../supabase-client';
 import { useAuth } from '../../contexts/AuthContext';
+import { usePermission } from '../../hooks/usePermission';
 import { fetchAllItems } from '../../utils/fetchHelpers';
 import { filterSelectOption } from '../../utils/searchUtils';
 import { slipToDatabase, requisitionToDatabase, itemFromDatabase, requisitionFromDatabase, slipFromDatabase } from '../../utils/dataTransform';
@@ -21,6 +22,8 @@ interface SlipModalProps {
 
 export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, type }) => {
   const { profile } = useAuth();
+  const { can, isOwner: isCurrentOwner } = usePermission();
+  const moduleKey = type === SlipType.Receipt ? 'inventory_receipts' : 'inventory_issues';
   const [items, setItems] = useState<Item[]>([]);
   const [subsystems, setSubsystems] = useState<{id: string, name: string}[]>([]);
   const [costCodes, setCostCodes] = useState<{id: string, code: string, name: string, classification: string, subsystem: string, purpose: string, method: string}[]>([]);
@@ -165,6 +168,9 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
     let totalIssues = 0;
 
     slips.forEach(s => {
+      // Khi đang sửa phiếu xuất hiện tại, bỏ qua số lượng cũ của chính phiếu này để không trừ trùng
+      if (type === SlipType.Issue && slip?.id && s.id === slip.id) return;
+
       const items_array = Array.isArray(s.items) ? s.items : [];
       const matching = items_array.filter((it: any) => {
         const idKey = it.itemId ?? it.item_id ?? it.itemId;
@@ -272,12 +278,34 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
     return `${baseCode}_${sequenceNum.toString().padStart(3, '0')}`;
   };
 
+  const isIssueDateLocked = (slipDate?: string): boolean => {
+    if (!slipDate) return false;
+    const date = new Date(slipDate);
+    const now = new Date();
+    const currentDay = now.getDay();
+    const diffToMonday = currentDay === 0 ? -6 : 1 - currentDay;
+    const startOfCurrentWeek = new Date(now);
+    startOfCurrentWeek.setDate(now.getDate() + diffToMonday);
+    startOfCurrentWeek.setHours(0, 0, 0, 0);
+    return date < startOfCurrentWeek;
+  };
+
+  const isSlipClosedOrLocked = (): boolean => {
+    if (!slip) return false;
+    if (type === SlipType.Receipt) {
+      return slip.status !== 'Đang mở';
+    }
+    return slip.status === 'Đã hoàn thành' || slip.status === 'Đã đóng' || isIssueDateLocked(slip.date);
+  };
+
   const isFormDisabled = (): boolean => {
-    // Allow edit if slip is still open
-    if (!slip || slip.status === 'Đang mở') return false;
-    
-    // For closed/completed slips, only allow admin and manager to edit
-    return profile?.role !== 'admin' && profile?.role !== 'manager';
+    if (!slip) {
+      return !can(moduleKey, 'create');
+    }
+    if (isSlipClosedOrLocked()) {
+      return !(isCurrentOwner || can(moduleKey, 'unlock'));
+    }
+    return !can(moduleKey, 'edit');
   };
 
   useEffect(() => {
@@ -625,20 +653,23 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
       // Validate document link for Receipt slips when closing
       if (type === SlipType.Receipt && formData.status === 'Đã đóng') {
         const link = formData.handoverRecordUrl?.trim();
-        if (!link) {
+        const isNewlyClosing = slip?.status !== 'Đã đóng';
+        if (isNewlyClosing && !link) {
           alert('Vui lòng nhập đường dẫn Biên bản nhận vật tư / Tài liệu trước khi đóng phiếu nhập.');
           setIsSubmitting(false);
           return;
         }
-        try {
-          const parsed = new URL(link);
-          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            throw new Error();
+        if (link) {
+          try {
+            const parsed = new URL(link);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+              throw new Error();
+            }
+          } catch (_) {
+            alert('Đường dẫn Biên bản nhận vật tư / Tài liệu không hợp lệ. Vui lòng nhập URL bắt đầu bằng http:// hoặc https://');
+            setIsSubmitting(false);
+            return;
           }
-        } catch (_) {
-          alert('Đường dẫn Biên bản nhận vật tư / Tài liệu không hợp lệ. Vui lòng nhập URL bắt đầu bằng http:// hoặc https://');
-          setIsSubmitting(false);
-          return;
         }
       }
 
@@ -1103,9 +1134,16 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
                   <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
                 </svg>
               </div>
-              <div className="text-sm text-amber-700">
-                <p className="font-medium">Phiếu đã {slip?.status?.toLowerCase()}. Chỉ Admin/Manager mới có quyền chỉnh sửa.</p>
+              <div className="text-sm text-amber-800">
+                <p className="font-medium">
+                  Phiếu đã ở trạng thái khóa/đóng. Chỉ Chủ sở hữu (Owner) hoặc tài khoản được Owner cấp quyền Mở khóa mới có quyền chỉnh sửa.
+                </p>
               </div>
+            </div>
+          )}
+          {!isFormDisabled() && isSlipClosedOrLocked() && (
+            <div className="mb-4 p-3.5 bg-indigo-50 border border-indigo-200 rounded-lg text-xs sm:text-sm text-indigo-800">
+              <span className="font-semibold">🔓 Chế độ chỉnh sửa phiếu đã đóng / đã khóa:</span> Mọi thay đổi số lượng hoặc trạng thái sẽ tự động đồng bộ lại tồn kho và tiến độ tờ trình liên quan.
             </div>
           )}
           <form id="slip-form" onSubmit={handleSubmit} className="space-y-6">

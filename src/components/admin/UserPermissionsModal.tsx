@@ -13,6 +13,7 @@ import {
   Users,
   ChevronDown,
   ChevronUp,
+  Lock,
 } from 'lucide-react';
 import {
   MODULES,
@@ -20,11 +21,13 @@ import {
   PERMISSION_PRESETS,
   PRESET_DEFAULT_ROLES,
   isOwner,
+  isOwnerOnlyAssignableAction,
+  sanitizePermissionsForAssigner,
   type ModuleKey,
   type PermissionAction,
   type UserPermissions,
 } from '../../utils/permissions';
-import type { UserProfile } from '../../contexts/AuthContext';
+import { useAuth, type UserProfile } from '../../contexts/AuthContext';
 import { supabase } from '../../supabase-client';
 
 interface UserPermissionsModalProps {
@@ -41,7 +44,7 @@ const ACTION_LABELS: Record<PermissionAction, string> = {
   edit: 'Sửa',
   delete: 'Xóa',
   approve: 'Duyệt',
-  unlock: 'Mở khóa',
+  unlock: 'Sửa/Mở khóa phiếu đã chốt',
   export: 'Xuất DL',
 };
 
@@ -62,6 +65,9 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
   onClose,
   onSuccess,
 }) => {
+  const { profile: currentProfile } = useAuth();
+  const isCurrentUserOwner = isOwner(currentProfile);
+
   // Resolve target users (filter out any Owner from bulk selection for safety)
   const targetUsers: UserProfile[] =
     users && users.length > 0
@@ -113,6 +119,7 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
 
   const handleToggle = (moduleKey: ModuleKey, action: PermissionAction) => {
     if (isTargetOwner) return;
+    if (isOwnerOnlyAssignableAction(action) && !isCurrentUserOwner) return;
     setPermissions((prev) => {
       const modulePerms = { ...(prev[moduleKey] || {}) };
       modulePerms[action] = !modulePerms[action];
@@ -131,6 +138,7 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
     setPermissions((prev) => {
       const updated = { ...(prev[moduleKey] || {}) };
       mod.actions.forEach((a) => {
+        if (isOwnerOnlyAssignableAction(a) && !isCurrentUserOwner) return;
         updated[a] = value;
       });
       return {
@@ -144,7 +152,12 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
     if (isTargetOwner) return;
     const preset = PERMISSION_PRESETS[presetKey];
     if (preset) {
-      setPermissions(JSON.parse(JSON.stringify(preset.permissions)));
+      const nextPerms = sanitizePermissionsForAssigner(
+        currentProfile,
+        JSON.parse(JSON.stringify(preset.permissions)),
+        singleUser?.permissions
+      );
+      setPermissions(nextPerms);
       setSelectedPresetKey(presetKey);
     }
   };
@@ -154,7 +167,12 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
     const preset = singleUser
       ? PERMISSION_PRESETS[singleUser.role] || PERMISSION_PRESETS.viewer
       : PERMISSION_PRESETS.viewer;
-    setPermissions(JSON.parse(JSON.stringify(preset.permissions)));
+    const nextPerms = sanitizePermissionsForAssigner(
+      currentProfile,
+      JSON.parse(JSON.stringify(preset.permissions)),
+      singleUser?.permissions
+    );
+    setPermissions(nextPerms);
     setSelectedPresetKey(null);
     setSyncRole(false);
   };
@@ -172,24 +190,65 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
 
     try {
       const targetIds = targetUsers.map((u) => u.id);
-      const updatePayload: any = { permissions };
+      const syncedRole =
+        syncRole && selectedPresetKey && PRESET_DEFAULT_ROLES[selectedPresetKey]
+          ? PRESET_DEFAULT_ROLES[selectedPresetKey]
+          : undefined;
 
-      if (syncRole && selectedPresetKey && PRESET_DEFAULT_ROLES[selectedPresetKey]) {
-        updatePayload.role = PRESET_DEFAULT_ROLES[selectedPresetKey];
+      let saveError: any = null;
+
+      if (isCurrentUserOwner) {
+        const updatePayload: any = { permissions };
+        if (syncedRole) updatePayload.role = syncedRole;
+
+        const query = isBulk
+          ? supabase.from('users').update(updatePayload).in('id', targetIds)
+          : supabase.from('users').update(updatePayload).eq('id', singleUser!.id);
+
+        const { error } = await query;
+        saveError = error;
+      } else if (!isBulk && singleUser) {
+        const sanitized = sanitizePermissionsForAssigner(
+          currentProfile,
+          permissions,
+          singleUser.permissions
+        );
+        const updatePayload: any = { permissions: sanitized };
+        if (syncedRole) updatePayload.role = syncedRole;
+
+        const { error } = await supabase
+          .from('users')
+          .update(updatePayload)
+          .eq('id', singleUser.id);
+        saveError = error;
+      } else {
+        // Non-Owner bulk save: sanitize per target user so existing Owner-granted unlock flags are preserved
+        for (const targetUser of targetUsers) {
+          const sanitized = sanitizePermissionsForAssigner(
+            currentProfile,
+            permissions,
+            targetUser.permissions
+          );
+          const updatePayload: any = { permissions: sanitized };
+          if (syncedRole) updatePayload.role = syncedRole;
+
+          const { error } = await supabase
+            .from('users')
+            .update(updatePayload)
+            .eq('id', targetUser.id);
+          if (error) {
+            saveError = error;
+            break;
+          }
+        }
       }
 
-      const query = isBulk
-        ? supabase.from('users').update(updatePayload).in('id', targetIds)
-        : supabase.from('users').update(updatePayload).eq('id', singleUser!.id);
-
-      const { error } = await query;
-
-      if (error) {
-        if (error.code === 'PGRST204' || error.message.includes('permissions')) {
+      if (saveError) {
+        if (saveError.code === 'PGRST204' || saveError.message.includes('permissions')) {
           setSqlFixNeeded(true);
           throw new Error('Cơ sở dữ liệu Supabase chưa có cột permissions. Vui lòng chạy lệnh SQL để kích hoạt.');
         }
-        throw error;
+        throw saveError;
       }
 
       // Log activity
@@ -243,7 +302,7 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
     <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-3 sm:p-6 overflow-y-auto">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden border border-gray-200 animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
-        <div className="px-6 py-5 border-b border-gray-200 bg-gray-50 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-gray-200 bg-gray-50 flex items-center justify-between gap-2">
           <div className="flex items-center space-x-3">
             <div className={`p-2.5 rounded-xl ${isBulk ? 'bg-purple-100 text-purple-700' : 'bg-indigo-100 text-indigo-700'}`}>
               {isBulk ? <Users className="w-6 h-6" /> : <Shield className="w-6 h-6" />}
@@ -328,12 +387,24 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
 
         {/* Alerts */}
         {isTargetOwner && (
-          <div className="mx-6 mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-start space-x-3 text-amber-800 text-sm">
+          <div className="mx-4 sm:mx-6 mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-start space-x-3 text-amber-800 text-sm">
             <AlertCircle className="w-5 h-5 shrink-0 text-amber-600 mt-0.5" />
             <div>
               <p className="font-semibold">Tài khoản Chủ sở hữu (Owner) được bảo vệ tuyệt đối</p>
               <p className="mt-0.5 text-amber-700">
                 Tài khoản này luôn luôn có toàn quyền trên toàn bộ các phân hệ và tính năng, không thể bị giới hạn quyền hay thu hồi quyền.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {!isTargetOwner && !isCurrentUserOwner && (
+          <div className="mx-4 sm:mx-6 mt-4 p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 flex items-start space-x-3 text-indigo-900 text-xs sm:text-sm">
+            <Lock className="w-4 h-4 sm:w-5 sm:h-5 shrink-0 text-indigo-600 mt-0.5" />
+            <div>
+              <p className="font-semibold">Giới hạn quyền đặc biệt (Chỉ Owner)</p>
+              <p className="mt-0.5 text-indigo-700">
+                Quyền <strong>Sửa/Mở khóa phiếu đã chốt</strong> (phiếu đã đóng, đã duyệt, đã khóa, đã hoàn thành) chỉ có Chủ sở hữu (Owner) mới có thể cấp hoặc thu hồi. Các quyền này sẽ được giữ nguyên trạng thái hiện tại khi bạn lưu.
               </p>
             </div>
           </div>
@@ -375,7 +446,7 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
         )}
 
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-6">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-6">
           {/* Quick Preset Selector */}
           {!isTargetOwner && (
             <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
@@ -476,7 +547,12 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
           <div className="space-y-4">
             {filteredModules.map((module) => {
               const modulePerms = permissions[module.key] || {};
-              const allChecked = module.actions.every((a) => modulePerms[a] === true);
+              const editableActions = module.actions.filter(
+                (a) => !(isOwnerOnlyAssignableAction(a) && !isCurrentUserOwner)
+              );
+              const allChecked =
+                editableActions.length > 0 &&
+                editableActions.every((a) => modulePerms[a] === true);
               const someChecked = module.actions.some((a) => modulePerms[a] === true);
 
               return (
@@ -505,7 +581,7 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
                       </p>
                     </div>
 
-                    {!isTargetOwner && (
+                    {!isTargetOwner && editableActions.length > 0 && (
                       <div className="flex items-center space-x-2 shrink-0">
                         <button
                           type="button"
@@ -521,6 +597,9 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
                   {/* Actions Checkboxes */}
                   <div className="flex flex-wrap gap-2">
                     {module.actions.map((action) => {
+                      const isOwnerOnlyAction = isOwnerOnlyAssignableAction(action);
+                      const isLockedForAssigner = isOwnerOnlyAction && !isCurrentUserOwner;
+                      const isDisabled = isTargetOwner || isLockedForAssigner;
                       const isChecked = isTargetOwner || modulePerms[action] === true;
                       const colorClass =
                         ACTION_COLORS[action] || 'text-gray-700 bg-gray-50 border-gray-200';
@@ -528,20 +607,43 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
                       return (
                         <label
                           key={action}
-                          className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-all select-none ${
+                          title={
+                            isLockedForAssigner
+                              ? 'Chỉ Chủ sở hữu (Owner) mới có thể cấp hoặc thu hồi quyền này'
+                              : isOwnerOnlyAction
+                              ? 'Quyền đặc biệt — chỉ Owner mới có thể phân quyền cho người dùng khác'
+                              : undefined
+                          }
+                          className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition-all select-none ${
                             isChecked
                               ? colorClass
                               : 'text-gray-400 bg-white border-gray-200 hover:border-gray-300'
-                          } ${isTargetOwner ? 'cursor-not-allowed opacity-90' : ''}`}
+                          } ${isDisabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'}`}
                         >
                           <input
                             type="checkbox"
                             checked={isChecked}
-                            disabled={isTargetOwner}
+                            disabled={isDisabled}
                             onChange={() => handleToggle(module.key, action)}
                             className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 w-4 h-4 cursor-pointer disabled:cursor-not-allowed"
                           />
                           <span>{ACTION_LABELS[action]}</span>
+                          {isOwnerOnlyAction && (
+                            <span
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                isLockedForAssigner
+                                  ? 'bg-gray-200 text-gray-600'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              {isLockedForAssigner ? (
+                                <Lock className="w-2.5 h-2.5" />
+                              ) : (
+                                '👑'
+                              )}
+                              <span>Chỉ Owner</span>
+                            </span>
+                          )}
                         </label>
                       );
                     })}
@@ -553,7 +655,7 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
         </div>
 
         {/* Modal Footer */}
-        <div className="px-6 py-4 bg-gray-50 border-t border-gray-200 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-4 bg-gray-50 border-t border-gray-200 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-gray-500">
             {isTargetOwner
               ? 'Tài khoản Chủ sở hữu không cần cấu hình'
@@ -562,7 +664,7 @@ UPDATE public.users SET is_owner = true, role = 'admin' WHERE LOWER(email) = 'ho
               : 'Quyền hạn sẽ được áp dụng ngay sau khi người dùng làm mới trang'}
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-3 ml-auto">
             <button
               type="button"
               onClick={onClose}

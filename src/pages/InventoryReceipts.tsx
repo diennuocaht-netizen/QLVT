@@ -641,23 +641,32 @@ export const InventoryReceipts: React.FC = () => {
                         >
                           <FileText size={18} />
                         </button>
+                        {((can('inventory_receipts', 'edit') && slip.status === 'Đang mở') ||
+                          (slip.status !== 'Đang mở' && can('inventory_receipts', 'unlock'))) && (
+                          <button
+                            onClick={() => handleEditSlip(slip)}
+                            className={`p-2 rounded ${
+                              slip.status !== 'Đang mở'
+                                ? 'text-amber-600 hover:bg-amber-50'
+                                : 'text-indigo-600 hover:bg-indigo-50'
+                            }`}
+                            title={
+                              slip.status !== 'Đang mở'
+                                ? 'Sửa phiếu đã đóng (Quyền mở khóa)'
+                                : 'Sửa'
+                            }
+                          >
+                            <Edit size={18} />
+                          </button>
+                        )}
                         {can('inventory_receipts', 'edit') && slip.status === 'Đang mở' && (
-                          <>
-                            <button
-                              onClick={() => handleEditSlip(slip)}
-                              className="p-2 text-indigo-600 hover:bg-indigo-50 rounded"
-                              title="Sửa"
-                            >
-                              <Edit size={18} />
-                            </button>
-                            <button
-                              onClick={() => handleCloseSlip(slip)}
-                              className="p-2 text-green-600 hover:bg-green-50 rounded"
-                              title="Đóng phiếu"
-                            >
-                              <CheckCircle size={18} />
-                            </button>
-                          </>
+                          <button
+                            onClick={() => handleCloseSlip(slip)}
+                            className="p-2 text-green-600 hover:bg-green-50 rounded"
+                            title="Đóng phiếu"
+                          >
+                            <CheckCircle size={18} />
+                          </button>
                         )}
                         {slip.status === 'Đã đóng' && !slip.handoverRecordUrl && can('inventory_receipts', 'edit') && (
                           <button
@@ -729,23 +738,32 @@ export const InventoryReceipts: React.FC = () => {
                   >
                     <FileText size={18} />
                   </button>
+                  {((can('inventory_receipts', 'edit') && slip.status === 'Đang mở') ||
+                    (slip.status !== 'Đang mở' && can('inventory_receipts', 'unlock'))) && (
+                    <button
+                      onClick={() => handleEditSlip(slip)}
+                      className={`p-2 rounded-md ${
+                        slip.status !== 'Đang mở'
+                          ? 'text-amber-600 bg-amber-50 hover:bg-amber-100'
+                          : 'text-indigo-600 bg-indigo-50 hover:bg-indigo-100'
+                      }`}
+                      title={
+                        slip.status !== 'Đang mở'
+                          ? 'Sửa phiếu đã đóng (Quyền mở khóa)'
+                          : 'Sửa'
+                      }
+                    >
+                      <Edit size={18} />
+                    </button>
+                  )}
                   {can('inventory_receipts', 'edit') && slip.status === 'Đang mở' && (
-                    <>
-                      <button
-                        onClick={() => handleEditSlip(slip)}
-                        className="p-2 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-md"
-                        title="Sửa"
-                      >
-                        <Edit size={18} />
-                      </button>
-                      <button
-                        onClick={() => handleCloseSlip(slip)}
-                        className="p-2 text-green-600 bg-green-50 hover:bg-green-100 rounded-md"
-                        title="Đóng phiếu"
-                      >
-                        <CheckCircle size={18} />
-                      </button>
-                    </>
+                    <button
+                      onClick={() => handleCloseSlip(slip)}
+                      className="p-2 text-green-600 bg-green-50 hover:bg-green-100 rounded-md"
+                      title="Đóng phiếu"
+                    >
+                      <CheckCircle size={18} />
+                    </button>
                   )}
                   {slip.status === 'Đã đóng' && !slip.handoverRecordUrl && can('inventory_receipts', 'edit') && (
                     <button

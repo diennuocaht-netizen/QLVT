@@ -457,14 +457,23 @@ export const InventoryIssues: React.FC = () => {
                         >
                           <Printer size={18} />
                         </button>
-                        {can('inventory_issues', 'edit') && ((!isSlipLocked(slip.date) && slip.status !== 'Đã hoàn thành') || can('inventory_issues', 'unlock')) && (
+                        {((can('inventory_issues', 'edit') && !isSlipLocked(slip.date) && slip.status !== 'Đã hoàn thành' && slip.status !== 'Đã đóng') ||
+                          ((isSlipLocked(slip.date) || slip.status === 'Đã hoàn thành' || slip.status === 'Đã đóng') && can('inventory_issues', 'unlock'))) && (
                           <button
                             onClick={() => {
                               setEditingSlip(slip);
                               setIsModalOpen(true);
                             }}
-                            className="p-2 text-indigo-600 hover:bg-indigo-50 rounded"
-                            title="Sửa"
+                            className={`p-2 rounded ${
+                              isSlipLocked(slip.date) || slip.status === 'Đã hoàn thành' || slip.status === 'Đã đóng'
+                                ? 'text-amber-600 hover:bg-amber-50'
+                                : 'text-indigo-600 hover:bg-indigo-50'
+                            }`}
+                            title={
+                              isSlipLocked(slip.date) || slip.status === 'Đã hoàn thành' || slip.status === 'Đã đóng'
+                                ? 'Sửa phiếu đã khóa / hoàn thành (Quyền mở khóa)'
+                                : 'Sửa'
+                            }
                           >
                             <Edit size={18} />
                           </button>
@@ -551,14 +560,23 @@ export const InventoryIssues: React.FC = () => {
                   >
                     <Printer size={18} />
                   </button>
-                  {can('inventory_issues', 'edit') && ((!isSlipLocked(slip.date) && slip.status !== 'Đã hoàn thành') || can('inventory_issues', 'unlock')) && (
+                  {((can('inventory_issues', 'edit') && !isSlipLocked(slip.date) && slip.status !== 'Đã hoàn thành' && slip.status !== 'Đã đóng') ||
+                    ((isSlipLocked(slip.date) || slip.status === 'Đã hoàn thành' || slip.status === 'Đã đóng') && can('inventory_issues', 'unlock'))) && (
                     <button
                       onClick={() => {
                         setEditingSlip(slip);
                         setIsModalOpen(true);
                       }}
-                      className="p-2 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-md"
-                      title="Sửa"
+                      className={`p-2 rounded-md ${
+                        isSlipLocked(slip.date) || slip.status === 'Đã hoàn thành' || slip.status === 'Đã đóng'
+                          ? 'text-amber-600 bg-amber-50 hover:bg-amber-100'
+                          : 'text-indigo-600 bg-indigo-50 hover:bg-indigo-100'
+                      }`}
+                      title={
+                        isSlipLocked(slip.date) || slip.status === 'Đã hoàn thành' || slip.status === 'Đã đóng'
+                          ? 'Sửa phiếu đã khóa / hoàn thành (Quyền mở khóa)'
+                          : 'Sửa'
+                      }
                     >
                       <Edit size={18} />
                     </button>

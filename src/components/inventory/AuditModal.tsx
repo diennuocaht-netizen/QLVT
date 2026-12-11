@@ -4,6 +4,7 @@ import { X, Save, Upload, Search, Filter, Trash2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../../supabase-client';
 import { useAuth } from '../../contexts/AuthContext';
+import { usePermission } from '../../hooks/usePermission';
 import { Item, InventorySlip, SlipType } from '../../types/inventory';
 import { fetchAllItems } from '../../utils/fetchHelpers';
 import { itemFromDatabase, slipFromDatabase } from '../../utils/dataTransform';
@@ -12,6 +13,7 @@ interface AuditModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  audit?: any;
 }
 
 interface AuditItemLine {
@@ -25,6 +27,13 @@ interface AuditItemLine {
 
 export const AuditModal: React.FC<AuditModalProps> = ({ isOpen, onClose, onSuccess, audit }) => {
   const { profile } = useAuth();
+  const { can, isOwner: isCurrentOwner } = usePermission();
+  const isCompletedAudit = audit?.status === 'Hoàn thành';
+  const canSaveAudit = audit
+    ? isCompletedAudit
+      ? isCurrentOwner || can('inventory_audits', 'unlock')
+      : can('inventory_audits', 'edit')
+    : can('inventory_audits', 'create');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   
@@ -208,6 +217,10 @@ export const AuditModal: React.FC<AuditModalProps> = ({ isOpen, onClose, onSucce
   };
 
   const handleSave = async () => {
+    if (!canSaveAudit) {
+      alert('Bạn không có quyền chỉnh sửa phiếu kiểm kê này!');
+      return;
+    }
     try {
       setSaving(true);
       const code = `KK-${new Date().getFullYear()}${(new Date().getMonth()+1).toString().padStart(2, '0')}-${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
@@ -302,7 +315,14 @@ export const AuditModal: React.FC<AuditModalProps> = ({ isOpen, onClose, onSucce
           </button>
         </div>
 
-        <div className="p-6 flex-1 overflow-y-auto">
+        <div className="p-4 sm:p-6 flex-1 overflow-y-auto">
+          {audit && isCompletedAudit && (
+            <div className={`mb-4 px-4 py-2.5 rounded-lg border text-xs sm:text-sm ${canSaveAudit ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-gray-50 border-gray-200 text-gray-600'}`}>
+              {canSaveAudit
+                ? '🔓 Phiếu kiểm kê này đã hoàn thành. Bạn đang chỉnh sửa với quyền mở khóa.'
+                : '🔒 Phiếu kiểm kê này đã hoàn thành và bạn không có quyền chỉnh sửa.'}
+            </div>
+          )}
           
             {/* Template Selector */}
             {!audit && (
@@ -493,7 +513,7 @@ export const AuditModal: React.FC<AuditModalProps> = ({ isOpen, onClose, onSucce
           </button>
           <button
             onClick={handleSave}
-            disabled={saving || loading}
+            disabled={saving || loading || !canSaveAudit}
             className="flex items-center gap-2 px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:bg-indigo-400"
           >
             <Save size={18} />

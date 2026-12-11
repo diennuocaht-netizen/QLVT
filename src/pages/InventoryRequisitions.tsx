@@ -179,6 +179,19 @@ export const InventoryRequisitions: React.FC = () => {
     }
   };
 
+  const isRequisitionLocked = (req: Requisition) => {
+    const lockedStatuses: string[] = [
+      RequisitionStatus.Approved,
+      RequisitionStatus.Fulfilled,
+      RequisitionStatus.Closed,
+      RequisitionStatus.Rejected,
+    ];
+    if (lockedStatuses.includes(req.status)) return true;
+    const total = req.items?.length || 0;
+    const completed = (req.items || []).filter(i => (i.receivedQuantity || 0) >= i.requestedQuantity).length;
+    return total > 0 && completed === total;
+  };
+
   const getRequisitionDisplayStatus = (req: Requisition) => {
     if (!req.items || req.items.length === 0) return { text: 'Mới tạo (0)', color: 'bg-gray-100 text-gray-800' };
     
@@ -450,14 +463,23 @@ export const InventoryRequisitions: React.FC = () => {
                         >
                           <Printer size={18} />
                         </button>
-                        {can('inventory_requisitions', 'edit') && (
+                        {((!isRequisitionLocked(req) && can('inventory_requisitions', 'edit')) ||
+                          (isRequisitionLocked(req) && can('inventory_requisitions', 'unlock'))) && (
                           <button
                             onClick={() => {
                               setEditingRequisition(req);
                               setIsModalOpen(true);
                             }}
-                            className="p-2 text-indigo-600 hover:bg-indigo-50 rounded"
-                            title="Sửa"
+                            className={`p-2 rounded ${
+                              isRequisitionLocked(req)
+                                ? 'text-amber-600 hover:bg-amber-50'
+                                : 'text-indigo-600 hover:bg-indigo-50'
+                            }`}
+                            title={
+                              isRequisitionLocked(req)
+                                ? 'Sửa tờ trình đã duyệt / đóng (Quyền mở khóa)'
+                                : 'Sửa'
+                            }
                           >
                             <Edit size={18} />
                           </button>
@@ -521,14 +543,23 @@ export const InventoryRequisitions: React.FC = () => {
                   >
                     <Printer size={18} />
                   </button>
-                  {can('inventory_requisitions', 'edit') && (
+                  {((!isRequisitionLocked(req) && can('inventory_requisitions', 'edit')) ||
+                    (isRequisitionLocked(req) && can('inventory_requisitions', 'unlock'))) && (
                     <button
                       onClick={() => {
                         setEditingRequisition(req);
                         setIsModalOpen(true);
                       }}
-                      className="p-2 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-md"
-                      title="Sửa"
+                      className={`p-2 rounded-md ${
+                        isRequisitionLocked(req)
+                          ? 'text-amber-600 bg-amber-50 hover:bg-amber-100'
+                          : 'text-indigo-600 bg-indigo-50 hover:bg-indigo-100'
+                      }`}
+                      title={
+                        isRequisitionLocked(req)
+                          ? 'Sửa tờ trình đã duyệt / đóng (Quyền mở khóa)'
+                          : 'Sửa'
+                      }
                     >
                       <Edit size={18} />
                     </button>

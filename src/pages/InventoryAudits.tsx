@@ -149,8 +149,13 @@ export const InventoryAudits: React.FC = () => {
                           <button onClick={() => { setSelectedAudit(audit); setIsDetailModalOpen(true); }} className="p-2 text-blue-600 hover:bg-blue-50 rounded" title="Chi tiết">
                             <FileText size={18} />
                           </button>
-                          {can('inventory_audits', 'edit') && (
-                            <button onClick={() => { setEditAudit(audit); setIsModalOpen(true); }} className="p-2 text-indigo-600 hover:bg-indigo-50 rounded" title="Chỉnh sửa">
+                          {((audit.status !== 'Hoàn thành' && can('inventory_audits', 'edit')) ||
+                            (audit.status === 'Hoàn thành' && can('inventory_audits', 'unlock'))) && (
+                            <button
+                              onClick={() => { setEditAudit(audit); setIsModalOpen(true); }}
+                              className={`p-2 rounded ${audit.status === 'Hoàn thành' ? 'text-amber-600 hover:bg-amber-50' : 'text-indigo-600 hover:bg-indigo-50'}`}
+                              title={audit.status === 'Hoàn thành' ? 'Sửa phiếu đã hoàn thành (Quyền mở khóa)' : 'Chỉnh sửa'}
+                            >
                               <Edit2 size={18} />
                             </button>
                           )}
@@ -192,8 +197,13 @@ export const InventoryAudits: React.FC = () => {
                   <span className="font-medium text-gray-800">{audit.notes || '-'}</span>
                 </div>
                 <div className="flex justify-end gap-2 border-t pt-3">
-                  {can('inventory_audits', 'edit') && (
-                    <button onClick={() => { setEditAudit(audit); setIsModalOpen(true); }} className="p-2 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-md" title="Chỉnh sửa">
+                  {((audit.status !== 'Hoàn thành' && can('inventory_audits', 'edit')) ||
+                    (audit.status === 'Hoàn thành' && can('inventory_audits', 'unlock'))) && (
+                    <button
+                      onClick={() => { setEditAudit(audit); setIsModalOpen(true); }}
+                      className={`p-2 rounded-md ${audit.status === 'Hoàn thành' ? 'text-amber-600 bg-amber-50 hover:bg-amber-100' : 'text-indigo-600 bg-indigo-50 hover:bg-indigo-100'}`}
+                      title={audit.status === 'Hoàn thành' ? 'Sửa phiếu đã hoàn thành (Quyền mở khóa)' : 'Chỉnh sửa'}
+                    >
                       <Edit2 size={18} />
                     </button>
                   )}

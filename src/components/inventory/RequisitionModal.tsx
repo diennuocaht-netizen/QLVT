@@ -4,6 +4,7 @@ import Select from 'react-select';
 import { Requisition, RequisitionType, RequisitionStatus, RequisitionItem, RequisitionItemStatus, Item } from '../../types/inventory';
 import { supabase } from '../../supabase-client';
 import { useAuth } from '../../contexts/AuthContext';
+import { usePermission } from '../../hooks/usePermission';
 import { fetchAllItems } from '../../utils/fetchHelpers';
 import { filterSelectOption } from '../../utils/searchUtils';
 import { requisitionToDatabase } from '../../utils/dataTransform';
@@ -19,6 +20,27 @@ interface RequisitionModalProps {
 
 export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onClose, requisition }) => {
   const { profile } = useAuth();
+  const { can, isOwner: isCurrentOwner } = usePermission();
+
+  const isRequisitionLocked = (() => {
+    if (!requisition) return false;
+    const lockedStatuses: string[] = [
+      RequisitionStatus.Approved,
+      RequisitionStatus.Fulfilled,
+      RequisitionStatus.Closed,
+      RequisitionStatus.Rejected,
+    ];
+    if (lockedStatuses.includes(requisition.status)) return true;
+    const total = requisition.items?.length || 0;
+    const completed = (requisition.items || []).filter(i => (i.receivedQuantity || 0) >= i.requestedQuantity).length;
+    return total > 0 && completed === total;
+  })();
+
+  const isFormDisabled = (() => {
+    if (!requisition) return !can('inventory_requisitions', 'create');
+    if (isRequisitionLocked) return !(isCurrentOwner || can('inventory_requisitions', 'unlock'));
+    return !can('inventory_requisitions', 'edit');
+  })();
   const [items, setItems] = useState<Item[]>([]);
   const [subsystems, setSubsystems] = useState<{id: string, name: string}[]>([]);
   const [reqTypes, setReqTypes] = useState<{id: string, name: string}[]>([]);
@@ -304,6 +326,11 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (isFormDisabled) {
+      alert('Tờ trình đã duyệt / đóng. Chỉ Chủ sở hữu (Owner) hoặc tài khoản được Owner cấp quyền Mở khóa mới được chỉnh sửa.');
+      return;
+    }
     
     // Validation
     if (!formData.type || formData.type.trim() === '') {
@@ -597,6 +624,18 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {isFormDisabled && (
+            <div className="mb-4 p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
+              <p className="font-medium">
+                Tờ trình đang ở trạng thái đã duyệt / đã đóng. Chỉ Chủ sở hữu (Owner) hoặc tài khoản được Owner cấp quyền Mở khóa mới được phép chỉnh sửa.
+              </p>
+            </div>
+          )}
+          {!isFormDisabled && isRequisitionLocked && (
+            <div className="mb-4 p-3.5 bg-indigo-50 border border-indigo-200 rounded-lg text-xs sm:text-sm text-indigo-800">
+              <span className="font-semibold">🔓 Chế độ chỉnh sửa tờ trình đã duyệt / đã đóng:</span> Liên kết của các phiếu nhập liên quan sẽ được tự động bảo toàn khi lưu.
+            </div>
+          )}
           <form id="req-form" onSubmit={handleSubmit} className="space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
               <div>
@@ -1048,8 +1087,8 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
           <button
             type="submit"
             form="req-form"
-            className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50"
-            disabled={isSubmitting}
+            className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={isSubmitting || isFormDisabled}
           >
             {isSubmitting ? 'Đang lưu...' : (requisition ? 'Cập nhật' : 'Tạo Tờ Trình')}
           </button>
