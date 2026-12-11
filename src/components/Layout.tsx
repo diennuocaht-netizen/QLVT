@@ -4,7 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { usePermission } from '../hooks/usePermission';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import { NotificationBell } from './NotificationBell';
-import {   Key, LayoutDashboard, FileText, Server, Users, LogOut, Box, ArrowDownToLine, ArrowUpFromLine, ClipboardList, ChevronDown, ChevronRight, Settings, Menu, X, Briefcase, Calendar, UserCheck, ClipboardCheck, CheckCircle , Package , ChevronLeft, Scale } from 'lucide-react';
+import {   Key, LayoutDashboard, FileText, Server, Users, LogOut, Box, ArrowDownToLine, ArrowUpFromLine, ClipboardList, ChevronDown, ChevronRight, Settings, Menu, X, Briefcase, Calendar, UserCheck, ClipboardCheck, CheckCircle , Package , ChevronLeft, Scale, Recycle } from 'lucide-react';
 import clsx from 'clsx';
 
 export const Layout: React.FC = () => {
@@ -46,6 +46,7 @@ export const Layout: React.FC = () => {
     { path: '/inventory/requisitions', label: 'Tờ Trình', icon: ClipboardList },
     { path: '/inventory/audits', label: 'Kiểm kê', icon: ClipboardList },
     { path: '/inventory/reconciliations', label: 'Đối soát Bravo', icon: Scale },
+    { path: '/inventory/disposals', label: 'Vật tư hỏng / Hủy', icon: Recycle },
     { path: '/inventory/settings', label: 'Cài đặt Vật tư', icon: Settings },
   ];
 

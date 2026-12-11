@@ -250,6 +250,45 @@ export interface InventoryReconciliationItem {
   item?: Partial<Item>;
 }
 
+export type DisposalStatus = 'Đang mở' | 'Đã bàn giao';
+
+export interface DisposalPerson {
+  name: string;
+  department: string;
+}
+
+export interface DisposalSlipItem {
+  id: string;
+  groupName: string; // VD: "Hệ Điện", "Hệ nước", hoặc hệ tùy biến
+  itemId?: string;   // Có nếu chọn từ Danh mục vật tư
+  itemCode?: string; // Có thể để trống nếu là vật tư ngoài danh mục
+  itemName: string;
+  unit: string;
+  quantity: number;
+  condition: string; // Mặc định: "Hỏng, huỷ"
+  notes?: string;
+  isExternal?: boolean; // true nếu nhập tay ngoài danh mục kho
+}
+
+export interface DisposalSlip {
+  id: string;
+  code: string; // VD: M8/BB-AHT/PKT
+  date: string; // YYYY-MM-DD
+  createdBy: string;
+  handoverPeople: DisposalPerson[];
+  receiverName: string;
+  receiverDepartment: string;
+  reason: string;
+  status: DisposalStatus;
+  items: DisposalSlipItem[];
+  signedDocumentUrl?: string;
+  completedAt?: string;
+  completedBy?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface InventoryReconciliation {
   id: string;
   code: string;

@@ -292,10 +292,10 @@ export const ItemTraceabilityModal: React.FC<ItemTraceabilityModalProps> = ({ is
             </div>
 
             {/* Records Table */}
-            <div className="border border-gray-200 rounded-lg overflow-x-auto">
-              <table className="w-full text-left whitespace-nowrap">
-                <thead>
-                  <tr className="bg-gray-50 border-b border-gray-200">
+            <div className="border border-gray-200 rounded-lg overflow-auto max-h-[52vh]">
+              <table className="w-full text-left whitespace-nowrap relative">
+                <thead className="bg-gray-100 sticky top-0 z-10 shadow-sm">
+                  <tr className="bg-gray-100 border-b border-gray-200">
                     <th className="px-4 py-3 text-sm font-medium text-gray-600">Mã Phiếu</th>
                     <th className="px-4 py-3 text-sm font-medium text-gray-600">Ngày</th>
                     <th className="px-4 py-3 text-sm font-medium text-gray-600 text-right">Số lượng</th>

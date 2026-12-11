@@ -1335,9 +1335,9 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
               </div>
 
               {/* Desktop Table View */}
-              <div className="hidden md:block border border-gray-200 rounded-lg overflow-x-auto">
-                <table className="w-full text-left whitespace-nowrap">
-                  <thead className="bg-gray-50 border-b border-gray-200">
+              <div className="hidden md:block border border-gray-200 rounded-lg overflow-auto max-h-[52vh]">
+                <table className="w-full text-left whitespace-nowrap relative">
+                  <thead className="bg-gray-100 border-b border-gray-200 sticky top-0 z-10 shadow-sm">
                     <tr>
                       {type === SlipType.Receipt ? (
                         <>

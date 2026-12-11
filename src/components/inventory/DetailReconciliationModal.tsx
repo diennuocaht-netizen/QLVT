@@ -252,14 +252,14 @@ export const DetailReconciliationModal: React.FC<DetailReconciliationModalProps>
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
             </div>
           ) : (
-            <div className="border border-gray-200 rounded-lg overflow-x-auto">
-              <table className="w-full text-left text-sm whitespace-nowrap">
-                <thead className="bg-gray-100">
+            <div className="border border-gray-200 rounded-lg overflow-auto max-h-[60vh]">
+              <table className="w-full text-left text-sm whitespace-nowrap relative">
+                <thead className="bg-gray-100 sticky top-0 z-20 shadow-sm">
                   <tr>
-                    <th rowSpan={2} className="p-3 font-semibold text-gray-900 border-b border-r border-gray-200">Mã / Tên VT</th>
-                    <th colSpan={3} className="p-3 font-semibold text-gray-900 border-b border-r border-gray-200 text-center bg-blue-50/50">NHẬP</th>
-                    <th colSpan={4} className="p-3 font-semibold text-gray-900 border-b border-r border-gray-200 text-center bg-orange-50/50">XUẤT</th>
-                    <th colSpan={3} className="p-3 font-semibold text-gray-900 border-b border-gray-200 text-center bg-green-50/50">TỒN</th>
+                    <th rowSpan={2} className="p-3 font-semibold text-gray-900 border-b border-r border-gray-200 bg-gray-100">Mã / Tên VT</th>
+                    <th colSpan={3} className="p-3 font-semibold text-gray-900 border-b border-r border-gray-200 text-center bg-blue-50">NHẬP</th>
+                    <th colSpan={4} className="p-3 font-semibold text-gray-900 border-b border-r border-gray-200 text-center bg-orange-50">XUẤT</th>
+                    <th colSpan={3} className="p-3 font-semibold text-gray-900 border-b border-gray-200 text-center bg-green-50">TỒN</th>
                   </tr>
                   <tr>
                     <th className="p-2 font-medium text-gray-600 border-b border-r border-gray-200 text-center">Bravo</th>

@@ -23,6 +23,7 @@ import { InventoryRequisitions } from './pages/InventoryRequisitions';
 import { InventoryAudits } from './pages/InventoryAudits';
 import { InventorySettings } from './pages/InventorySettings';
 import { InventoryReconciliations } from './pages/InventoryReconciliations';
+import { InventoryDisposals } from './pages/InventoryDisposals';
 import { MeasurementForms } from './pages/MeasurementForms';
 import { MeasurementRecords } from './pages/MeasurementRecords';
 import { MeasuredEquipments } from './pages/MeasuredEquipments';
@@ -78,6 +79,7 @@ export default function App() {
             <Route path="inventory/requisitions" element={<InventoryRequisitions />} />
             <Route path="inventory/audits" element={<InventoryAudits />} />
             <Route path="inventory/reconciliations" element={<InventoryReconciliations />} />
+            <Route path="inventory/disposals" element={<InventoryDisposals />} />
             <Route path="inventory/settings" element={<InventorySettings />} />
             
             {/* HR / Shift Scheduling */}

@@ -264,9 +264,9 @@ export const DetailRequisitionModal: React.FC<DetailRequisitionModalProps> = ({ 
 
           <div className="mb-8">
             <h3 className="text-lg font-semibold text-gray-900 mb-4">Danh Sách Vật Tư Yêu Cầu</h3>
-            <div className="border border-gray-200 rounded-lg overflow-x-auto">
-              <table className="w-full text-sm whitespace-nowrap">
-                <thead className="bg-gray-50 border-b border-gray-200">
+            <div className="border border-gray-200 rounded-lg overflow-auto max-h-[55vh]">
+              <table className="w-full text-sm whitespace-nowrap relative">
+                <thead className="bg-gray-100 border-b border-gray-200 sticky top-0 z-10 shadow-sm">
                   <tr>
                     <th className="px-4 py-3 text-left font-medium text-gray-600">Vật Tư</th>
                     <th className="px-4 py-3 text-left font-medium text-gray-600">Đơn Vị</th>

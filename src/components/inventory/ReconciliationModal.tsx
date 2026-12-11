@@ -693,16 +693,16 @@ export const ReconciliationModal: React.FC<ReconciliationModalProps> = ({ isOpen
               </p>
             </div>
           ) : (
-            <div className="border border-gray-200 rounded-lg overflow-hidden shadow-xs">
-              <table className="w-full text-left text-sm whitespace-nowrap">
-                <thead className="bg-gray-100 sticky top-0 z-10 text-xs">
+            <div className="border border-gray-200 rounded-lg overflow-auto max-h-[58vh] shadow-xs">
+              <table className="w-full text-left text-sm whitespace-nowrap relative">
+                <thead className="bg-gray-100 sticky top-0 z-20 text-xs shadow-sm">
                   <tr>
-                    <th rowSpan={2} className="p-3 font-semibold text-gray-900 border-b border-r border-gray-200">Mã / Tên Vật Tư</th>
-                    <th colSpan={3} className="p-2.5 font-bold text-gray-900 border-b border-r border-gray-200 text-center bg-blue-50/70">NHẬP TRONG KỲ</th>
-                    <th colSpan={4} className="p-2.5 font-bold text-gray-900 border-b border-r border-gray-200 text-center bg-orange-50/70">XUẤT TRONG KỲ</th>
-                    <th colSpan={3} className="p-2.5 font-bold text-gray-900 border-b border-r border-gray-200 text-center bg-green-50/70">TỒN CUỐI KỲ</th>
+                    <th rowSpan={2} className="p-3 font-semibold text-gray-900 border-b border-r border-gray-200 bg-gray-100">Mã / Tên Vật Tư</th>
+                    <th colSpan={3} className="p-2.5 font-bold text-gray-900 border-b border-r border-gray-200 text-center bg-blue-50">NHẬP TRONG KỲ</th>
+                    <th colSpan={4} className="p-2.5 font-bold text-gray-900 border-b border-r border-gray-200 text-center bg-orange-50">XUẤT TRONG KỲ</th>
+                    <th colSpan={3} className="p-2.5 font-bold text-gray-900 border-b border-r border-gray-200 text-center bg-green-50">TỒN CUỐI KỲ</th>
                   </tr>
-                  <tr>
+                  <tr className="bg-gray-100">
                     <th className="p-2 font-medium text-gray-600 border-b border-r border-gray-200 text-center">Bravo</th>
                     <th className="p-2 font-medium text-gray-600 border-b border-r border-gray-200 text-center">App</th>
                     <th className="p-2 font-medium text-gray-600 border-b border-r border-gray-200 text-center">Lệch</th>
@@ -714,7 +714,7 @@ export const ReconciliationModal: React.FC<ReconciliationModalProps> = ({ isOpen
                     
                     <th className="p-2 font-medium text-gray-600 border-b border-r border-gray-200 text-center">Bravo</th>
                     <th className="p-2 font-medium text-gray-600 border-b border-r border-gray-200 text-center">App</th>
-                    <th className="p-2 font-medium text-gray-600 border-b border-r border-gray-200 text-center bg-green-100/50">Tồn Thực Tế</th>
+                    <th className="p-2 font-medium text-gray-600 border-b border-r border-gray-200 text-center bg-green-100">Tồn Thực Tế</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 text-xs">

@@ -194,10 +194,10 @@ export const SelectRequisitionItemsModal: React.FC<SelectRequisitionItemsModalPr
           ) : (
             <>
               {/* Desktop Table */}
-              <div className="hidden md:block border border-gray-200 rounded-lg overflow-x-auto">
-                <table className="w-full text-left whitespace-nowrap">
-                  <thead>
-                    <tr className="bg-gray-50 border-b border-gray-200">
+              <div className="hidden md:block border border-gray-200 rounded-lg overflow-auto max-h-[55vh]">
+                <table className="w-full text-left whitespace-nowrap relative">
+                  <thead className="bg-gray-100 sticky top-0 z-10 shadow-sm">
+                    <tr className="bg-gray-100 border-b border-gray-200">
                       <th className="px-4 py-3 text-sm font-medium text-gray-600 w-12 text-center">
                         <input
                           type="checkbox"

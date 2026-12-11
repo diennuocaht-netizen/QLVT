@@ -205,3 +205,74 @@ export function requisitionFromDatabase(req: Record<string, any>) {
   }
   return transformed;
 }
+
+/**
+ * Transform disposal slip from camelCase to snake_case for saving to Supabase
+ */
+export function disposalSlipToDatabase(slip: Record<string, any>) {
+  const transformed = toSnakeCase(slip);
+
+  delete transformed.id;
+  delete transformed.created_at;
+  delete transformed.updated_at;
+
+  if (transformed.date === '' || transformed.date === 'mm/dd/yyyy') {
+    transformed.date = null;
+  }
+  if (transformed.completed_at === '') {
+    transformed.completed_at = null;
+  }
+  if (transformed.signed_document_url === '') {
+    transformed.signed_document_url = null;
+  }
+
+  if (Array.isArray(transformed.handover_people)) {
+    transformed.handover_people = transformed.handover_people.map((p: Record<string, any>) => ({
+      name: (p?.name || '').trim(),
+      department: (p?.department || '').trim(),
+    }));
+  }
+
+  if (Array.isArray(transformed.items)) {
+    transformed.items = transformed.items.map((item: Record<string, any>) => {
+      const transformedItem = toSnakeCase(item);
+      delete transformedItem.created_at;
+      delete transformedItem.updated_at;
+      Object.keys(transformedItem).forEach((key) => {
+        if (transformedItem[key] === undefined) {
+          delete transformedItem[key];
+        }
+      });
+      return transformedItem;
+    });
+  }
+
+  Object.keys(transformed).forEach((key) => {
+    if (transformed[key] === undefined) {
+      delete transformed[key];
+    }
+  });
+
+  return transformed;
+}
+
+/**
+ * Transform disposal slip from snake_case to camelCase from database
+ */
+export function disposalSlipFromDatabase(slip: Record<string, any>) {
+  const transformed = toCamelCase(slip);
+  if (Array.isArray(transformed.items)) {
+    transformed.items = transformed.items.map((item: Record<string, any>) => toCamelCase(item));
+  } else {
+    transformed.items = [];
+  }
+  if (Array.isArray(transformed.handoverPeople)) {
+    transformed.handoverPeople = transformed.handoverPeople.map((p: Record<string, any>) => ({
+      name: p?.name || '',
+      department: p?.department || '',
+    }));
+  } else {
+    transformed.handoverPeople = [];
+  }
+  return transformed;
+}

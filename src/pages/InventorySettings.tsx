@@ -762,10 +762,10 @@ export const InventorySettings: React.FC = () => {
               )}
 
               {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-gray-50 text-gray-500 text-sm border-b border-gray-200">
+              <div className="hidden md:block overflow-auto max-h-[60vh] border border-gray-200 rounded-lg">
+                <table className="w-full text-left border-collapse relative">
+                  <thead className="sticky top-0 z-10 bg-gray-100 shadow-sm">
+                    <tr className="bg-gray-100 text-gray-600 text-sm border-b border-gray-200">
                       <th className="p-4 font-medium">Mã chi phí</th>
                       <th className="p-4 font-medium">Phân loại</th>
                       <th className="p-4 font-medium">Phân hệ</th>
@@ -910,10 +910,10 @@ export const InventorySettings: React.FC = () => {
                 </button>
               </div>
 
-              <div className="overflow-x-auto border border-gray-200 rounded-lg">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-gray-50 text-gray-500 text-sm border-b border-gray-200">
+              <div className="overflow-auto max-h-[60vh] border border-gray-200 rounded-lg">
+                <table className="w-full text-left border-collapse relative">
+                  <thead className="sticky top-0 z-10 bg-gray-100 shadow-sm">
+                    <tr className="bg-gray-100 text-gray-600 text-sm border-b border-gray-200">
                       <th className="p-4 font-medium w-32">Mã Vị Trí</th>
                       <th className="p-4 font-medium">Tên Vị Trí</th>
                       <th className="p-4 font-medium">Mô tả</th>
@@ -1334,9 +1334,9 @@ export const InventorySettings: React.FC = () => {
 
               </div>
               
-              <div className="mt-6 border border-gray-200 rounded-lg overflow-hidden">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-gray-50">
+              <div className="mt-6 border border-gray-200 rounded-lg overflow-auto max-h-[55vh]">
+                <table className="w-full text-left text-sm relative">
+                  <thead className="bg-gray-100 sticky top-0 z-10 shadow-sm">
                     <tr>
                       <th className="p-3 font-semibold text-gray-900 border-b">Mã VT</th>
                       <th className="p-3 font-semibold text-gray-900 border-b">Tên vật tư</th>

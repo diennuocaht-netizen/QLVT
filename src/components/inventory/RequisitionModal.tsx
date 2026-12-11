@@ -763,9 +763,9 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({ isOpen, onCl
               </div>
 
               {/* Desktop Table View */}
-              <div className="hidden md:block border border-gray-200 rounded-lg overflow-x-auto">
-                <table className="w-full text-left whitespace-nowrap">
-                  <thead className="bg-gray-50 border-b border-gray-200">
+              <div className="hidden md:block border border-gray-200 rounded-lg overflow-auto max-h-[52vh]">
+                <table className="w-full text-left whitespace-nowrap relative">
+                  <thead className="bg-gray-100 border-b border-gray-200 sticky top-0 z-10 shadow-sm">
                     <tr>
                       <th className="p-3 text-sm font-medium text-gray-600 min-w-[380px] sm:min-w-[420px]">Vật tư</th>
                       <th className="p-3 text-sm font-medium text-gray-600 w-24">SL Yêu cầu</th>

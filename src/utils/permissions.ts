@@ -10,6 +10,7 @@ export type ModuleKey =
   | 'inventory_requisitions'
   | 'inventory_audits'
   | 'inventory_reconciliations'
+  | 'inventory_disposals'
   | 'inventory_settings'
   // 2. Nhân sự & Ca trực
   | 'hr_tasks'
@@ -109,6 +110,14 @@ export const MODULES: ModuleDefinition[] = [
     group: 'inventory',
     path: '/inventory/reconciliations',
     actions: ['view', 'create', 'edit', 'delete', 'unlock'],
+  },
+  {
+    key: 'inventory_disposals',
+    label: 'Vật tư hỏng / Hủy',
+    description: 'Lập phiếu bàn giao vật tư hỏng/hủy, xuất biên bản, dán link xác nhận; mở khóa & sửa phiếu đã bàn giao (chỉ Owner phân quyền)',
+    group: 'inventory',
+    path: '/inventory/disposals',
+    actions: ['view', 'create', 'edit', 'delete', 'export', 'unlock'],
   },
   {
     key: 'inventory_settings',

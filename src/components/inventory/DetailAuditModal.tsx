@@ -210,10 +210,9 @@ export const DetailAuditModal: React.FC<DetailAuditModalProps> = ({ isOpen, onCl
               />
             </div>
           </div>
-          <div className="overflow-x-auto rounded-lg border border-gray-200">
-
-                <table className="w-full text-sm text-left whitespace-nowrap">
-                  <thead className="bg-gray-50 text-gray-600">
+          <div className="overflow-auto max-h-[58vh] rounded-lg border border-gray-200">
+                <table className="w-full text-sm text-left whitespace-nowrap relative">
+                  <thead className="bg-gray-100 text-gray-600 sticky top-0 z-10 shadow-sm">
                     <tr>
                       <th className="px-4 py-3 font-semibold w-12 text-center">STT</th>
                       <th className="px-4 py-3 font-semibold">Vật Tư</th>

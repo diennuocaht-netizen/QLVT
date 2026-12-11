@@ -430,9 +430,9 @@ export const AuditModal: React.FC<AuditModalProps> = ({ isOpen, onClose, onSucce
           {loading ? (
             <div className="text-center py-10">Đang tải dữ liệu tồn kho hệ thống...</div>
           ) : (
-            <div className="border rounded-lg overflow-x-auto">
-              <table className="w-full text-sm whitespace-nowrap">
-                <thead className="bg-gray-50 border-b">
+            <div className="border rounded-lg overflow-auto max-h-[52vh]">
+              <table className="w-full text-sm whitespace-nowrap relative">
+                <thead className="bg-gray-100 border-b sticky top-0 z-10 shadow-sm">
                   <tr>
                     <th className="px-4 py-3 text-left font-semibold text-gray-700">Mã VT</th>
                     <th className="px-4 py-3 text-left font-semibold text-gray-700">Tên Vật Tư</th>
