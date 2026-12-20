@@ -1,17 +1,47 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { supabase, subscribeToTable } from '../supabase-client';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrorHandler';
 import { fetchAllItems, fetchAllRows } from '../utils/fetchHelpers';
-import { Item, InventorySlip, SlipType, Requisition, RequisitionStatus } from '../types/inventory';
+import {
+  itemFromDatabase,
+  slipFromDatabase,
+  requisitionFromDatabase,
+} from '../utils/dataTransform';
+import {
+  computeInventoryAnalytics,
+  countPendingRequisitions,
+} from '../utils/inventoryAnalytics';
+import { Item, InventorySlip, SlipType, Requisition } from '../types/inventory';
 import { generateRestockSuggestion } from '../services/geminiService';
-import { Box, FileText, AlertTriangle, TrendingUp, TrendingDown, Clock, Zap, BarChart2, PieChart as PieChartIcon, Activity, ShoppingCart, Star, SlidersHorizontal, Check } from 'lucide-react';
-import { 
-  PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, Legend
+import {
+  Box,
+  FileText,
+  AlertTriangle,
+  TrendingUp,
+  TrendingDown,
+  Clock,
+  Zap,
+  BarChart2,
+  PieChart as PieChartIcon,
+  Activity,
+  ShoppingCart,
+  Star,
+  SlidersHorizontal,
+  Search,
+} from 'lucide-react';
+import {
+  PieChart,
+  Pie,
+  Cell,
+  ResponsiveContainer,
+  Tooltip as RechartsTooltip,
+  Legend,
 } from 'recharts';
 import { MonitoredItemsModal } from '../components/inventory/MonitoredItemsModal';
 import { toast } from 'sonner';
 
 type TabType = 'overview' | 'analytics';
+type ChartMetric = 'value' | 'quantity';
 export type WarningScope = 'frequently_used' | 'custom_selected' | 'all';
 
 export const InventoryDashboard: React.FC = () => {
@@ -21,6 +51,9 @@ export const InventoryDashboard: React.FC = () => {
   const [suggestion, setSuggestion] = useState<string>('');
   const [loadingSuggestion, setLoadingSuggestion] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<TabType>('overview');
+  const [chartMetric, setChartMetric] = useState<ChartMetric>('value');
+  const [deadStockSearch, setDeadStockSearch] = useState('');
+  const [movementSearch, setMovementSearch] = useState('');
 
   const [warningScope, setWarningScope] = useState<WarningScope>(() => {
     const saved = localStorage.getItem('inventory_warning_scope');
@@ -39,17 +72,29 @@ export const InventoryDashboard: React.FC = () => {
   const [isMonitoredModalOpen, setIsMonitoredModalOpen] = useState(false);
 
   useEffect(() => {
+    let isMounted = true;
+
     const fetchData = async () => {
       try {
         const [itemsData, slipsData, requisitionsData] = await Promise.all([
           fetchAllItems(supabase),
           fetchAllRows('inventory_slips', supabase),
-          fetchAllRows('inventory_requisitions', supabase)
+          fetchAllRows('inventory_requisitions', supabase),
         ]);
 
-        if (itemsData.data) setItems(itemsData.data as Item[]);
-        if (slipsData.data) setSlips(slipsData.data as InventorySlip[]);
-        if (requisitionsData.data) setRequisitions(requisitionsData.data as Requisition[]);
+        if (!isMounted) return;
+
+        if (itemsData.data) {
+          setItems(itemsData.data.map((row: any) => itemFromDatabase(row)) as Item[]);
+        }
+        if (slipsData.data) {
+          setSlips(slipsData.data.map((row: any) => slipFromDatabase(row)) as InventorySlip[]);
+        }
+        if (requisitionsData.data) {
+          setRequisitions(
+            requisitionsData.data.map((row: any) => requisitionFromDatabase(row)) as Requisition[]
+          );
+        }
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, 'inventory_items');
       }
@@ -60,117 +105,112 @@ export const InventoryDashboard: React.FC = () => {
     const unsubItems = subscribeToTable('inventory_items', fetchData);
     const unsubSlips = subscribeToTable('inventory_slips', fetchData);
     const unsubReqs = subscribeToTable('inventory_requisitions', fetchData);
+    window.addEventListener('inventory:refresh', fetchData);
 
     return () => {
+      isMounted = false;
       unsubItems();
       unsubSlips();
       unsubReqs();
+      window.removeEventListener('inventory:refresh', fetchData);
     };
   }, []);
 
-  // Compute inventory state
-  const inventoryState = React.useMemo(() => {
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const ninetyDaysAgo = new Date();
-    ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
+  // Compute inventory state using exact same stock rules as InventoryItems.tsx
+  const inventoryState = useMemo(
+    () => computeInventoryAnalytics(items, slips),
+    [items, slips]
+  );
 
-    return items.map(item => {
-      let stock = item.initialStock || 0;
-      let totalReceipts = 0;
-      let totalIssues = 0;
-      let issues30d = 0;
-      let receipts30d = 0;
-      let lastIssueDate: Date | null = null;
+  const isItemInScope = React.useCallback(
+    (inv: (typeof inventoryState)[0]) => {
+      if (warningScope === 'all') return true;
+      if (warningScope === 'custom_selected') {
+        return (
+          monitoredItemIds.has(inv.item.id) ||
+          (Boolean(inv.item.code) && monitoredItemIds.has(inv.item.code))
+        );
+      }
+      if (warningScope === 'frequently_used') {
+        return inv.issues30d > 0 || inv.totalIssues > 0;
+      }
+      return true;
+    },
+    [warningScope, monitoredItemIds]
+  );
 
-      slips.forEach(slip => {
-        if (slip.status !== 'Đã đóng' && slip.status !== 'Đã hoàn thành') return;
-        
-        const slipItem = slip.items.find(i => i.itemId === item.id || (item.code && i.itemCode === item.code));
-        if (slipItem) {
-          const slipDate = new Date(slip.date);
-          if (slip.type === SlipType.Receipt) {
-            stock += slipItem.quantity;
-            totalReceipts += slipItem.quantity;
-            if (slipDate >= thirtyDaysAgo) {
-              receipts30d += slipItem.quantity;
-            }
-          } else if (slip.type === SlipType.Issue) {
-            stock -= slipItem.quantity;
-            totalIssues += slipItem.quantity;
-            if (slipDate >= thirtyDaysAgo) {
-              issues30d += slipItem.quantity;
-            }
-            if (!lastIssueDate || slipDate > lastIssueDate) {
-              lastIssueDate = slipDate;
-            }
-          }
-        }
-      });
-
-      const velocityPerDay = issues30d / 30;
-      const daysToDeplete = velocityPerDay > 0 ? stock / velocityPerDay : Infinity;
-      const totalValue = stock * (item.unitPrice || 0);
-
-      // Dead stock logic: Stock > 0 and no issues in the last 90 days
-      const isDeadStock = stock > 0 && (!lastIssueDate || lastIssueDate < ninetyDaysAgo);
-
-      return { 
-        item, 
-        stock, 
-        totalReceipts, 
-        totalIssues, 
-        issues30d, 
-        receipts30d,
-        velocityPerDay, 
-        daysToDeplete,
-        totalValue,
-        isDeadStock,
-        lastIssueDate
-      };
-    });
-  }, [items, slips]);
-
-  const isItemInScope = React.useCallback((inv: typeof inventoryState[0]) => {
-    if (warningScope === 'all') return true;
-    if (warningScope === 'custom_selected') {
-      return monitoredItemIds.has(inv.item.id) || (Boolean(inv.item.code) && monitoredItemIds.has(inv.item.code));
-    }
-    if (warningScope === 'frequently_used') {
-      return inv.issues30d > 0 || inv.totalIssues > 0;
-    }
-    return true;
-  }, [warningScope, monitoredItemIds]);
-
-  const allLowStockItems = React.useMemo(() => {
-    return inventoryState.filter(i => i.stock <= (i.item.warningThresholdLower || 0));
+  const allLowStockItems = useMemo(() => {
+    return inventoryState.filter(
+      (i) => i.stock <= Number(i.item.warningThresholdLower || 0)
+    );
   }, [inventoryState]);
 
-  const frequentlyUsedLowStockCount = React.useMemo(() => {
-    return allLowStockItems.filter(i => i.issues30d > 0 || i.totalIssues > 0).length;
+  const frequentlyUsedLowStockCount = useMemo(() => {
+    return allLowStockItems.filter((i) => i.issues30d > 0 || i.totalIssues > 0).length;
   }, [allLowStockItems]);
 
-  const monitoredLowStockCount = React.useMemo(() => {
-    return allLowStockItems.filter(i => monitoredItemIds.has(i.item.id) || (Boolean(i.item.code) && monitoredItemIds.has(i.item.code))).length;
+  const monitoredLowStockCount = useMemo(() => {
+    return allLowStockItems.filter(
+      (i) =>
+        monitoredItemIds.has(i.item.id) ||
+        (Boolean(i.item.code) && monitoredItemIds.has(i.item.code))
+    ).length;
   }, [allLowStockItems, monitoredItemIds]);
 
-  const lowStockItems = React.useMemo(() => {
-    return allLowStockItems.filter(isItemInScope);
+  const lowStockItems = useMemo(() => {
+    return allLowStockItems
+      .filter(isItemInScope)
+      .sort((a, b) => a.stock - b.stock || b.issues30d - a.issues30d);
   }, [allLowStockItems, isItemInScope]);
 
-  const overStockItems = React.useMemo(() => inventoryState.filter(i => i.stock >= (i.item.warningThresholdUpper || Infinity)), [inventoryState]);
+  const overStockItems = useMemo(() => {
+    return inventoryState.filter((i) => {
+      const upper = Number(i.item.warningThresholdUpper || 0);
+      return upper > 0 && i.stock >= upper;
+    });
+  }, [inventoryState]);
 
-  const depletionWarningItems = React.useMemo(() => {
+  const depletionWarningItems = useMemo(() => {
     return inventoryState
-      .filter(i => i.stock > 0 && i.daysToDeplete <= 7 && isItemInScope(i))
+      .filter((i) => i.stock > 0 && i.daysToDeplete <= 7 && isItemInScope(i))
       .sort((a, b) => a.daysToDeplete - b.daysToDeplete);
   }, [inventoryState, isItemInScope]);
 
-  const deadStockItems = React.useMemo(() => inventoryState.filter(i => i.isDeadStock).sort((a, b) => b.totalValue - a.totalValue), [inventoryState]);
-  const activeItems = React.useMemo(() => inventoryState.filter(i => i.issues30d > 0 || i.receipts30d > 0).sort((a, b) => (b.issues30d + b.receipts30d) - (a.issues30d + a.receipts30d)), [inventoryState]);
+  const deadStockItems = useMemo(() => {
+    return inventoryState
+      .filter((i) => i.isDeadStock)
+      .sort((a, b) => b.totalValue - a.totalValue || b.stock - a.stock);
+  }, [inventoryState]);
+
+  const filteredDeadStockItems = useMemo(() => {
+    const q = deadStockSearch.trim().toLowerCase();
+    if (!q) return deadStockItems;
+    return deadStockItems.filter(
+      (inv) =>
+        (inv.item.code || '').toLowerCase().includes(q) ||
+        (inv.item.name || '').toLowerCase().includes(q) ||
+        (inv.item.category || '').toLowerCase().includes(q)
+    );
+  }, [deadStockItems, deadStockSearch]);
+
+  const activeItems = useMemo(() => {
+    return inventoryState
+      .filter((i) => i.issues30d > 0 || i.receipts30d > 0)
+      .sort((a, b) => b.issues30d + b.receipts30d - (a.issues30d + a.receipts30d));
+  }, [inventoryState]);
+
+  const filteredActiveItems = useMemo(() => {
+    const q = movementSearch.trim().toLowerCase();
+    if (!q) return activeItems;
+    return activeItems.filter(
+      (inv) =>
+        (inv.item.code || '').toLowerCase().includes(q) ||
+        (inv.item.name || '').toLowerCase().includes(q)
+    );
+  }, [activeItems, movementSearch]);
 
   const handleToggleMonitor = (itemId: string, itemCode?: string) => {
-    setMonitoredItemIds(prev => {
+    setMonitoredItemIds((prev) => {
       const next = new Set(prev);
       const isAlready = next.has(itemId) || (Boolean(itemCode) && next.has(itemCode!));
       if (isAlready) {
@@ -196,22 +236,63 @@ export const InventoryDashboard: React.FC = () => {
     setWarningScope(newScope);
     localStorage.setItem('inventory_warning_scope', newScope);
   };
-  
-  const pendingRequisitions = React.useMemo(() => requisitions.filter(req => {
-    const completedItems = req.items?.filter(item => (item.receivedQuantity || 0) >= item.requestedQuantity).length || 0;
-    return completedItems < (req.items?.length || 0);
-  }).length, [requisitions]);
-  const recentSlips = React.useMemo(() => [...slips].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 5), [slips]);
+
+  const pendingRequisitions = useMemo(
+    () => countPendingRequisitions(requisitions),
+    [requisitions]
+  );
+
+  const recentSlips = useMemo(
+    () =>
+      [...slips]
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+        .slice(0, 5),
+    [slips]
+  );
 
   // Analytics Data Preparations
-  const totalInventoryValue = inventoryState.reduce((sum, inv) => sum + inv.totalValue, 0);
+  const totalInventoryValue = useMemo(
+    () => inventoryState.reduce((sum, inv) => sum + inv.totalValue, 0),
+    [inventoryState]
+  );
 
-  const categoryDataMap = new Map<string, number>();
-  inventoryState.forEach(inv => {
-    const cat = inv.item.category || 'Khác';
-    categoryDataMap.set(cat, (categoryDataMap.get(cat) || 0) + inv.totalValue);
-  });
-  const categoryData = Array.from(categoryDataMap.entries()).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
+  const totalStockUnits = useMemo(
+    () => inventoryState.reduce((sum, inv) => sum + Math.max(0, inv.stock), 0),
+    [inventoryState]
+  );
+
+  const inStockItemCount = useMemo(
+    () => inventoryState.filter((inv) => inv.stock > 0).length,
+    [inventoryState]
+  );
+
+  const unpricedInStockCount = useMemo(
+    () =>
+      inventoryState.filter((inv) => inv.stock > 0 && Number(inv.item.unitPrice || 0) <= 0)
+        .length,
+    [inventoryState]
+  );
+
+  // Effective chart metric: if user is on 'value' but no items have prices yet, offer quantity seamlessly
+  const effectiveChartMetric: ChartMetric =
+    chartMetric === 'value' && totalInventoryValue === 0 && totalStockUnits > 0
+      ? 'quantity'
+      : chartMetric;
+
+  const categoryData = useMemo(() => {
+    const map = new Map<string, number>();
+    inventoryState.forEach((inv) => {
+      const cat = inv.item.category || 'Khác';
+      const metricVal =
+        effectiveChartMetric === 'value' ? inv.totalValue : Math.max(0, inv.stock);
+      if (metricVal > 0) {
+        map.set(cat, (map.get(cat) || 0) + metricVal);
+      }
+    });
+    return Array.from(map.entries())
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value);
+  }, [inventoryState, effectiveChartMetric]);
 
   const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d', '#ffc658'];
 
@@ -219,7 +300,7 @@ export const InventoryDashboard: React.FC = () => {
     const fetchSuggestion = async () => {
       if (lowStockItems.length > 0) {
         setLoadingSuggestion(true);
-        const lowItems = lowStockItems.map(i => ({ ...i.item, initialStock: i.stock }));
+        const lowItems = lowStockItems.map((i) => ({ ...i.item, initialStock: i.stock }));
         const text = await generateRestockSuggestion(lowItems);
         setSuggestion(text);
         setLoadingSuggestion(false);
@@ -229,25 +310,33 @@ export const InventoryDashboard: React.FC = () => {
   }, [lowStockItems]);
 
   return (
-    <div className="p-6">
-      <div className="flex justify-between items-end mb-6">
+    <div className="p-4 sm:p-6">
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-3 mb-6">
         <h1 className="text-2xl font-bold text-gray-800">Tổng quan Vật tư</h1>
-        <div className="flex bg-gray-100 p-1 rounded-lg">
+        <div className="flex bg-gray-100 p-1 rounded-lg self-start sm:self-auto">
           <button
             onClick={() => setActiveTab('overview')}
-            className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${activeTab === 'overview' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
+            className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+              activeTab === 'overview'
+                ? 'bg-white text-blue-600 shadow-sm'
+                : 'text-gray-600 hover:text-gray-900'
+            }`}
           >
             Tổng quan
           </button>
           <button
             onClick={() => setActiveTab('analytics')}
-            className={`px-4 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-2 ${activeTab === 'analytics' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
+            className={`px-4 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-2 ${
+              activeTab === 'analytics'
+                ? 'bg-white text-blue-600 shadow-sm'
+                : 'text-gray-600 hover:text-gray-900'
+            }`}
           >
             <BarChart2 size={16} /> Báo cáo nâng cao
           </button>
         </div>
       </div>
-      
+
       {activeTab === 'overview' ? (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
@@ -259,6 +348,9 @@ export const InventoryDashboard: React.FC = () => {
                 </div>
               </div>
               <p className="text-3xl font-bold text-gray-900">{items.length}</p>
+              <p className="text-xs text-gray-400 mt-2">
+                {inStockItemCount} mã đang có tồn kho
+              </p>
             </div>
 
             <div className="bg-white rounded-xl shadow-sm p-6 border border-gray-100 flex flex-col justify-between">
@@ -321,29 +413,39 @@ export const InventoryDashboard: React.FC = () => {
                 <div className="bg-red-50 rounded-xl shadow-sm border border-red-100 overflow-hidden">
                   <div className="p-4 border-b border-red-100 bg-red-100/50 flex items-center gap-2 text-red-800">
                     <Zap size={20} className="text-red-600" />
-                    <h2 className="text-lg font-bold">Cảnh báo: Sắp cạn kho (dưới 7 ngày)</h2>
+                    <h2 className="text-lg font-bold">
+                      Cảnh báo: Sắp cạn kho (dưới 7 ngày) ({depletionWarningItems.length})
+                    </h2>
                   </div>
                   <div className="p-4">
-                    <p className="text-sm text-red-700 mb-4">Dựa trên tốc độ tiêu thụ 30 ngày qua, các vật tư này sẽ cạn kiệt trong vòng chưa tới 7 ngày. Hãy lên Tờ trình mua sắm ngay.</p>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
+                    <p className="text-sm text-red-700 mb-4">
+                      Dựa trên tốc độ tiêu thụ 30 ngày qua, các vật tư này sẽ cạn kiệt trong vòng chưa tới 7 ngày. Hãy lên Tờ trình mua sắm ngay.
+                    </p>
+                    <div className="overflow-auto max-h-[45vh] rounded-lg border border-red-100 bg-white">
+                      <table className="w-full text-left border-collapse relative">
+                        <thead className="sticky top-0 z-10 bg-red-50 shadow-2xs">
                           <tr className="text-red-800 text-sm border-b border-red-200">
-                            <th className="p-2 font-medium">Mã</th>
-                            <th className="p-2 font-medium">Tên vật tư</th>
-                            <th className="p-2 font-medium">Tồn hiện tại</th>
-                            <th className="p-2 font-medium">Tốc độ tiêu thụ</th>
-                            <th className="p-2 font-medium">Dự kiến hết sau</th>
+                            <th className="p-2.5 font-medium">Mã</th>
+                            <th className="p-2.5 font-medium">Tên vật tư</th>
+                            <th className="p-2.5 font-medium">Tồn hiện tại</th>
+                            <th className="p-2.5 font-medium">Tốc độ tiêu thụ</th>
+                            <th className="p-2.5 font-medium">Dự kiến hết sau</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-red-100">
                           {depletionWarningItems.map((inv) => (
-                            <tr key={inv.item.id} className="hover:bg-red-100/50">
-                              <td className="p-2 text-sm font-medium text-gray-900">{inv.item.code}</td>
-                              <td className="p-2 text-sm text-gray-800">{inv.item.name}</td>
-                              <td className="p-2 text-sm font-bold text-red-700">{inv.stock} {inv.item.unit}</td>
-                              <td className="p-2 text-sm text-gray-700">{inv.velocityPerDay.toFixed(1)} / ngày</td>
-                              <td className="p-2 text-sm font-bold text-red-600">{Math.ceil(inv.daysToDeplete)} ngày</td>
+                            <tr key={inv.item.id} className="hover:bg-red-50/70">
+                              <td className="p-2.5 text-sm font-medium text-gray-900">{inv.item.code}</td>
+                              <td className="p-2.5 text-sm text-gray-800">{inv.item.name}</td>
+                              <td className="p-2.5 text-sm font-bold text-red-700">
+                                {inv.stock} {inv.item.unit}
+                              </td>
+                              <td className="p-2.5 text-sm text-gray-700">
+                                {inv.velocityPerDay.toFixed(1)} / ngày
+                              </td>
+                              <td className="p-2.5 text-sm font-bold text-red-600">
+                                {Math.ceil(inv.daysToDeplete)} ngày
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -363,9 +465,12 @@ export const InventoryDashboard: React.FC = () => {
                       </span>
                     </h2>
                     <p className="text-xs text-gray-500 mt-1">
-                      {warningScope === 'frequently_used' && 'Đang hiển thị các vật tư có phát sinh xuất kho trong vận hành'}
-                      {warningScope === 'custom_selected' && `Đang lọc theo ${monitoredItemIds.size} vật tư do bạn chọn theo dõi`}
-                      {warningScope === 'all' && 'Đang hiển thị toàn bộ vật tư trong kho dưới định mức'}
+                      {warningScope === 'frequently_used' &&
+                        'Đang hiển thị các vật tư có phát sinh xuất kho trong vận hành'}
+                      {warningScope === 'custom_selected' &&
+                        `Đang lọc theo ${monitoredItemIds.size} vật tư do bạn chọn theo dõi`}
+                      {warningScope === 'all' &&
+                        'Đang hiển thị toàn bộ vật tư trong kho dưới định mức'}
                     </p>
                   </div>
 
@@ -382,7 +487,14 @@ export const InventoryDashboard: React.FC = () => {
                         }`}
                         title="Chỉ hiển thị các vật tư có phát sinh xuất kho sử dụng"
                       >
-                        <Zap size={13} className={warningScope === 'frequently_used' ? 'fill-emerald-600 text-emerald-600' : ''} />
+                        <Zap
+                          size={13}
+                          className={
+                            warningScope === 'frequently_used'
+                              ? 'fill-emerald-600 text-emerald-600'
+                              : ''
+                          }
+                        />
                         Hay dùng ({frequentlyUsedLowStockCount})
                       </button>
                       <button
@@ -395,7 +507,14 @@ export const InventoryDashboard: React.FC = () => {
                         }`}
                         title="Chỉ hiển thị các vật tư bạn đã chọn vào danh sách theo dõi"
                       >
-                        <Star size={13} className={warningScope === 'custom_selected' ? 'fill-amber-500 text-amber-500' : ''} />
+                        <Star
+                          size={13}
+                          className={
+                            warningScope === 'custom_selected'
+                              ? 'fill-amber-500 text-amber-500'
+                              : ''
+                          }
+                        />
                         Tôi chọn ({monitoredLowStockCount})
                       </button>
                       <button
@@ -425,11 +544,13 @@ export const InventoryDashboard: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-gray-50 text-gray-500 text-sm">
-                        <th className="p-3 font-medium w-12 text-center" title="Theo dõi trọng điểm">⭐</th>
+                <div className="overflow-auto max-h-[55vh]">
+                  <table className="w-full text-left border-collapse relative">
+                    <thead className="sticky top-0 z-10 bg-gray-50 shadow-2xs">
+                      <tr className="bg-gray-50 text-gray-500 text-sm border-b border-gray-200">
+                        <th className="p-3 font-medium w-12 text-center" title="Theo dõi trọng điểm">
+                          ⭐
+                        </th>
                         <th className="p-4 font-medium">Mã</th>
                         <th className="p-4 font-medium">Tên vật tư</th>
                         <th className="p-4 font-medium">Tồn kho</th>
@@ -443,8 +564,12 @@ export const InventoryDashboard: React.FC = () => {
                           <td colSpan={6} className="p-8 text-center text-gray-500">
                             {warningScope === 'custom_selected' && monitoredItemIds.size === 0 ? (
                               <div className="space-y-2">
-                                <p className="font-medium text-gray-700">Bạn chưa chọn vật tư nào vào danh sách theo dõi.</p>
-                                <p className="text-xs text-gray-400">Hãy bấm "Cài đặt theo dõi" để tích chọn các vật tư bạn hay sử dụng.</p>
+                                <p className="font-medium text-gray-700">
+                                  Bạn chưa chọn vật tư nào vào danh sách theo dõi.
+                                </p>
+                                <p className="text-xs text-gray-400">
+                                  Hãy bấm &quot;Cài đặt theo dõi&quot; để tích chọn các vật tư bạn hay sử dụng.
+                                </p>
                                 <button
                                   type="button"
                                   onClick={() => setIsMonitoredModalOpen(true)}
@@ -455,13 +580,17 @@ export const InventoryDashboard: React.FC = () => {
                                 </button>
                               </div>
                             ) : (
-                              <span>Không có vật tư nào dưới định mức an toàn trong phạm vi đã chọn.</span>
+                              <span>
+                                Không có vật tư nào dưới định mức an toàn trong phạm vi đã chọn.
+                              </span>
                             )}
                           </td>
                         </tr>
                       ) : (
                         lowStockItems.map((inv) => {
-                          const isMonitored = monitoredItemIds.has(inv.item.id) || (Boolean(inv.item.code) && monitoredItemIds.has(inv.item.code));
+                          const isMonitored =
+                            monitoredItemIds.has(inv.item.id) ||
+                            (Boolean(inv.item.code) && monitoredItemIds.has(inv.item.code));
                           return (
                             <tr key={inv.item.id} className="hover:bg-gray-50 transition-colors">
                               <td className="p-3 text-center">
@@ -469,12 +598,19 @@ export const InventoryDashboard: React.FC = () => {
                                   type="button"
                                   onClick={() => handleToggleMonitor(inv.item.id, inv.item.code)}
                                   className="p-1 rounded-md hover:bg-amber-50 text-gray-300 hover:text-amber-500 transition-colors cursor-pointer"
-                                  title={isMonitored ? "Đang theo dõi - Bấm để bỏ theo dõi" : "Bấm để thêm vào danh sách theo dõi"}
+                                  title={
+                                    isMonitored
+                                      ? 'Đang theo dõi - Bấm để bỏ theo dõi'
+                                      : 'Bấm để thêm vào danh sách theo dõi'
+                                  }
                                 >
-                                  <Star size={16} className={isMonitored ? "text-amber-500 fill-amber-500" : ""} />
+                                  <Star
+                                    size={16}
+                                    className={isMonitored ? 'text-amber-500 fill-amber-500' : ''}
+                                  />
                                 </button>
                               </td>
-                              <td className="p-4 text-sm font-semibold text-gray-900">
+                              <td className="p-4 text-sm font-semibold text-gray-900 whitespace-nowrap">
                                 <span className="bg-gray-100 text-gray-800 px-2 py-0.5 rounded border border-gray-200">
                                   {inv.item.code}
                                 </span>
@@ -482,12 +618,18 @@ export const InventoryDashboard: React.FC = () => {
                               <td className="p-4 text-sm text-gray-700 font-medium">
                                 <div>{inv.item.name}</div>
                                 {inv.item.category && (
-                                  <span className="text-[10px] text-gray-400">{inv.item.category}</span>
+                                  <span className="text-[10px] text-gray-400">
+                                    {inv.item.category}
+                                  </span>
                                 )}
                               </td>
-                              <td className="p-4 text-sm font-bold text-red-600">{inv.stock} {inv.item.unit}</td>
-                              <td className="p-4 text-sm text-gray-500">{inv.item.warningThresholdLower}</td>
-                              <td className="p-4 text-xs">
+                              <td className="p-4 text-sm font-bold text-red-600 whitespace-nowrap">
+                                {inv.stock} {inv.item.unit}
+                              </td>
+                              <td className="p-4 text-sm text-gray-500 whitespace-nowrap">
+                                {Number(inv.item.warningThresholdLower || 0)}
+                              </td>
+                              <td className="p-4 text-xs whitespace-nowrap">
                                 {inv.issues30d > 0 ? (
                                   <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100">
                                     <Zap size={11} className="fill-emerald-600 text-emerald-600" />
@@ -536,21 +678,36 @@ export const InventoryDashboard: React.FC = () => {
               <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
                 <h2 className="text-lg font-bold text-gray-900 mb-4">Hoạt động gần đây</h2>
                 <div className="space-y-4">
-                  {recentSlips.map(slip => (
+                  {recentSlips.map((slip) => (
                     <div key={slip.id} className="flex items-start gap-4">
-                      <div className={`p-2 rounded-full mt-1 ${slip.type === SlipType.Receipt ? 'bg-green-100 text-green-600' : 'bg-blue-100 text-blue-600'}`}>
-                        {slip.type === SlipType.Receipt ? <TrendingDown size={16} /> : <TrendingUp size={16} />}
+                      <div
+                        className={`p-2 rounded-full mt-1 ${
+                          slip.type === SlipType.Receipt
+                            ? 'bg-green-100 text-green-600'
+                            : 'bg-blue-100 text-blue-600'
+                        }`}
+                      >
+                        {slip.type === SlipType.Receipt ? (
+                          <TrendingDown size={16} />
+                        ) : (
+                          <TrendingUp size={16} />
+                        )}
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-sm font-medium text-gray-900">
-                          {slip.type === SlipType.Receipt ? 'Nhập kho' : 'Xuất kho'} <span className="text-gray-500 font-normal">({slip.code})</span>
+                          {slip.type === SlipType.Receipt ? 'Nhập kho' : 'Xuất kho'}{' '}
+                          <span className="text-gray-500 font-normal">({slip.code})</span>
                         </p>
                         <p className="text-xs text-gray-500 mt-1">{slip.reason}</p>
                         <div className="flex items-center gap-2 mt-2 text-xs text-gray-400">
                           <Clock size={12} />
                           <span>{new Date(slip.date).toLocaleDateString('vi-VN')}</span>
-                          <span>•</span>
-                          <span>{slip.createdBy}</span>
+                          {slip.createdBy && (
+                            <>
+                              <span>•</span>
+                              <span>{slip.createdBy}</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -567,18 +724,80 @@ export const InventoryDashboard: React.FC = () => {
         /* Analytics Tab */
         <div className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-300">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="bg-gradient-to-br from-blue-600 to-indigo-700 rounded-xl shadow-sm p-6 text-white col-span-1 lg:col-span-1">
-              <h3 className="text-blue-100 font-medium mb-2">Tổng giá trị tồn kho hiện tại</h3>
-              <p className="text-4xl font-bold">{totalInventoryValue.toLocaleString('vi-VN')} đ</p>
-              <div className="mt-6 flex items-center gap-2 text-sm text-blue-100 bg-white/10 p-3 rounded-lg">
-                <PieChartIcon size={18} />
-                <span>Giá trị được tính dựa trên đơn giá và tồn kho hiện thời.</span>
+            <div className="bg-gradient-to-br from-blue-600 to-indigo-700 rounded-xl shadow-sm p-6 text-white col-span-1 flex flex-col justify-between">
+              <div>
+                <h3 className="text-blue-100 font-medium mb-2">Tổng giá trị tồn kho hiện tại</h3>
+                <p className="text-3xl sm:text-4xl font-bold break-words">
+                  {totalInventoryValue.toLocaleString('vi-VN')} đ
+                </p>
+                <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                  <div className="bg-white/10 rounded-lg p-2.5">
+                    <div className="text-blue-100">Mã có tồn kho</div>
+                    <div className="text-lg font-bold mt-0.5">
+                      {inStockItemCount}{' '}
+                      <span className="text-xs font-normal text-blue-200">/ {items.length}</span>
+                    </div>
+                  </div>
+                  <div className="bg-white/10 rounded-lg p-2.5">
+                    <div className="text-blue-100">Tổng SL tồn</div>
+                    <div className="text-lg font-bold mt-0.5">
+                      {totalStockUnits.toLocaleString('vi-VN')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-4 flex items-start gap-2 text-xs text-blue-100 bg-white/10 p-3 rounded-lg">
+                <PieChartIcon size={16} className="shrink-0 mt-0.5" />
+                <span>
+                  Giá trị tính theo đơn giá × tồn kho thực tế.
+                  {unpricedInStockCount > 0 &&
+                    ` (${unpricedInStockCount} mã còn tồn chưa có đơn giá.)`}
+                </span>
               </div>
             </div>
-            
+
             <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 col-span-1 lg:col-span-2">
-              <h3 className="text-lg font-bold text-gray-900 mb-6">Cơ cấu giá trị kho theo danh mục</h3>
-              <div className="h-[250px] w-full flex items-center justify-center">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <div>
+                  <h3 className="text-lg font-bold text-gray-900">
+                    {effectiveChartMetric === 'value'
+                      ? 'Cơ cấu giá trị kho theo danh mục'
+                      : 'Cơ cấu số lượng tồn kho theo danh mục'}
+                  </h3>
+                  {chartMetric === 'value' &&
+                    totalInventoryValue === 0 &&
+                    totalStockUnits > 0 && (
+                      <p className="text-xs text-amber-600 mt-0.5">
+                        Các vật tư tồn kho hiện chưa có đơn giá — đang tự động hiển thị theo số lượng tồn.
+                      </p>
+                    )}
+                </div>
+                <div className="inline-flex bg-gray-100 p-1 rounded-lg text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setChartMetric('value')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      effectiveChartMetric === 'value'
+                        ? 'bg-white text-indigo-700 shadow-2xs font-semibold'
+                        : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Theo giá trị (VNĐ)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartMetric('quantity')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      effectiveChartMetric === 'quantity'
+                        ? 'bg-white text-indigo-700 shadow-2xs font-semibold'
+                        : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Theo số lượng tồn
+                  </button>
+                </div>
+              </div>
+              <div className="h-[260px] w-full flex items-center justify-center">
                 {categoryData.length > 0 ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
@@ -586,61 +805,102 @@ export const InventoryDashboard: React.FC = () => {
                         data={categoryData}
                         cx="50%"
                         cy="50%"
-                        innerRadius={60}
+                        innerRadius={58}
                         outerRadius={90}
-                        paddingAngle={5}
+                        paddingAngle={3}
                         dataKey="value"
                       >
                         {categoryData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                          <Cell
+                            key={`cell-${entry.name}-${index}`}
+                            fill={COLORS[index % COLORS.length]}
+                          />
                         ))}
                       </Pie>
-                      <RechartsTooltip formatter={(value: number) => value.toLocaleString('vi-VN') + ' đ'} />
+                      <RechartsTooltip
+                        formatter={(value: number) =>
+                          effectiveChartMetric === 'value'
+                            ? `${Number(value).toLocaleString('vi-VN')} đ`
+                            : `${Number(value).toLocaleString('vi-VN')} đơn vị`
+                        }
+                      />
                       <Legend />
                     </PieChart>
                   </ResponsiveContainer>
                 ) : (
-                  <p className="text-gray-500">Chưa có dữ liệu</p>
+                  <p className="text-gray-500 text-sm">Chưa có dữ liệu tồn kho</p>
                 )}
               </div>
             </div>
           </div>
 
+          {/* Dead Stock Report */}
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-            <div className="p-6 border-b border-gray-100 bg-gray-50 flex items-center gap-2">
-              <AlertTriangle className="text-orange-500" size={20} />
-              <div>
-                <h2 className="text-lg font-bold text-gray-900">Báo cáo Vật tư đọng vốn (Dead Stock)</h2>
-                <p className="text-sm text-gray-500">Vật tư có số lượng tồn nhưng KHÔNG có bất kỳ phát sinh xuất kho nào trong 90 ngày qua.</p>
+            <div className="p-5 sm:p-6 border-b border-gray-100 bg-gray-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="text-orange-500 shrink-0" size={20} />
+                <div>
+                  <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                    Báo cáo Vật tư đọng vốn (Dead Stock)
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-orange-100 text-orange-800">
+                      {deadStockItems.length}
+                    </span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-gray-500">
+                    Vật tư có số lượng tồn nhưng KHÔNG có phát sinh xuất kho trong 90 ngày qua.
+                  </p>
+                </div>
               </div>
+              {deadStockItems.length > 0 && (
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={deadStockSearch}
+                    onChange={(e) => setDeadStockSearch(e.target.value)}
+                    placeholder="Lọc mã / tên vật tư..."
+                    className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                </div>
+              )}
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-white text-gray-500 text-sm">
-                    <th className="p-4 font-medium border-b border-gray-100">Mã</th>
-                    <th className="p-4 font-medium border-b border-gray-100">Tên vật tư</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right">Tồn kho</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right">Giá trị đọng (VND)</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right">Ngày xuất cuối</th>
+            <div className="overflow-auto max-h-[55vh]">
+              <table className="w-full text-left border-collapse relative">
+                <thead className="sticky top-0 z-10 bg-gray-100 shadow-2xs">
+                  <tr className="bg-gray-100 text-gray-600 text-sm border-b border-gray-200">
+                    <th className="p-4 font-medium">Mã</th>
+                    <th className="p-4 font-medium">Tên vật tư</th>
+                    <th className="p-4 font-medium text-right">Tồn kho</th>
+                    <th className="p-4 font-medium text-right">Giá trị đọng (VND)</th>
+                    <th className="p-4 font-medium text-right">Ngày xuất cuối</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {deadStockItems.length === 0 ? (
+                <tbody className="divide-y divide-gray-100">
+                  {filteredDeadStockItems.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="p-8 text-center text-gray-500">
-                        Tuyệt vời! Không có vật tư nào đọng vốn quá 90 ngày.
+                        {deadStockItems.length === 0
+                          ? 'Tuyệt vời! Không có vật tư nào đọng vốn quá 90 ngày.'
+                          : 'Không tìm thấy vật tư phù hợp với từ khóa lọc.'}
                       </td>
                     </tr>
                   ) : (
-                    deadStockItems.map((inv) => (
+                    filteredDeadStockItems.map((inv) => (
                       <tr key={inv.item.id} className="hover:bg-orange-50/50 transition-colors">
-                        <td className="p-4 text-sm font-medium text-gray-900">{inv.item.code}</td>
+                        <td className="p-4 text-sm font-medium text-gray-900 whitespace-nowrap">
+                          {inv.item.code}
+                        </td>
                         <td className="p-4 text-sm text-gray-600">{inv.item.name}</td>
-                        <td className="p-4 text-sm font-bold text-gray-700 text-right">{inv.stock} {inv.item.unit}</td>
-                        <td className="p-4 text-sm font-bold text-orange-600 text-right">{inv.totalValue.toLocaleString('vi-VN')}</td>
-                        <td className="p-4 text-sm text-gray-500 text-right">
-                          {inv.lastIssueDate ? inv.lastIssueDate.toLocaleDateString('vi-VN') : 'Chưa từng xuất'}
+                        <td className="p-4 text-sm font-bold text-gray-700 text-right whitespace-nowrap">
+                          {inv.stock} {inv.item.unit}
+                        </td>
+                        <td className="p-4 text-sm font-bold text-orange-600 text-right whitespace-nowrap">
+                          {inv.totalValue.toLocaleString('vi-VN')}
+                        </td>
+                        <td className="p-4 text-sm text-gray-500 text-right whitespace-nowrap">
+                          {inv.lastIssueDate
+                            ? inv.lastIssueDate.toLocaleDateString('vi-VN')
+                            : 'Chưa từng xuất'}
                         </td>
                       </tr>
                     ))
@@ -650,44 +910,78 @@ export const InventoryDashboard: React.FC = () => {
             </div>
           </div>
 
+          {/* 30-day Inventory Movement Report */}
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-            <div className="p-6 border-b border-gray-100 bg-gray-50 flex items-center gap-2">
-              <Activity className="text-blue-500" size={20} />
-              <div>
-                <h2 className="text-lg font-bold text-gray-900">Báo cáo tình hình biến động kho (30 ngày qua)</h2>
-                <p className="text-sm text-gray-500">Thống kê lượng xuất nhập của các vật tư có phát sinh giao dịch trong tháng.</p>
+            <div className="p-5 sm:p-6 border-b border-gray-100 bg-gray-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Activity className="text-blue-500 shrink-0" size={20} />
+                <div>
+                  <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                    Báo cáo tình hình biến động kho (30 ngày qua)
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                      {activeItems.length}
+                    </span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-gray-500">
+                    Thống kê lượng xuất nhập của các vật tư có phát sinh giao dịch trong 30 ngày gần nhất.
+                  </p>
+                </div>
               </div>
+              {activeItems.length > 0 && (
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={movementSearch}
+                    onChange={(e) => setMovementSearch(e.target.value)}
+                    placeholder="Lọc mã / tên vật tư..."
+                    className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                </div>
+              )}
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-white text-gray-500 text-sm">
-                    <th className="p-4 font-medium border-b border-gray-100">Mã</th>
-                    <th className="p-4 font-medium border-b border-gray-100">Tên vật tư</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right">Tồn đầu kỳ</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right text-green-600">Nhập trong kỳ</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right text-blue-600">Xuất trong kỳ</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right">Tồn hiện tại</th>
+            <div className="overflow-auto max-h-[55vh]">
+              <table className="w-full text-left border-collapse relative">
+                <thead className="sticky top-0 z-10 bg-gray-100 shadow-2xs">
+                  <tr className="bg-gray-100 text-gray-600 text-sm border-b border-gray-200">
+                    <th className="p-4 font-medium">Mã</th>
+                    <th className="p-4 font-medium">Tên vật tư</th>
+                    <th className="p-4 font-medium text-right">Tồn đầu kỳ</th>
+                    <th className="p-4 font-medium text-right text-green-700">Nhập trong kỳ</th>
+                    <th className="p-4 font-medium text-right text-blue-700">Xuất trong kỳ</th>
+                    <th className="p-4 font-medium text-right">Tồn hiện tại</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {activeItems.length === 0 ? (
+                <tbody className="divide-y divide-gray-100">
+                  {filteredActiveItems.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="p-8 text-center text-gray-500">
-                        Chưa có giao dịch xuất/nhập nào trong 30 ngày qua.
+                        {activeItems.length === 0
+                          ? 'Chưa có giao dịch xuất/nhập nào trong 30 ngày qua.'
+                          : 'Không tìm thấy vật tư phù hợp với từ khóa lọc.'}
                       </td>
                     </tr>
                   ) : (
-                    activeItems.map((inv) => {
-                      const initialStock = inv.stock - inv.receipts30d + inv.issues30d;
+                    filteredActiveItems.map((inv) => {
+                      const periodInitialStock = inv.stock - inv.receipts30d + inv.issues30d;
                       return (
                         <tr key={inv.item.id} className="hover:bg-blue-50/50 transition-colors">
-                          <td className="p-4 text-sm font-medium text-gray-900">{inv.item.code}</td>
+                          <td className="p-4 text-sm font-medium text-gray-900 whitespace-nowrap">
+                            {inv.item.code}
+                          </td>
                           <td className="p-4 text-sm text-gray-600">{inv.item.name}</td>
-                          <td className="p-4 text-sm text-gray-500 text-right">{initialStock} {inv.item.unit}</td>
-                          <td className="p-4 text-sm font-medium text-green-600 text-right">+{inv.receipts30d}</td>
-                          <td className="p-4 text-sm font-medium text-blue-600 text-right">-{inv.issues30d}</td>
-                          <td className="p-4 text-sm font-bold text-gray-700 text-right">{inv.stock} {inv.item.unit}</td>
+                          <td className="p-4 text-sm text-gray-500 text-right whitespace-nowrap">
+                            {periodInitialStock} {inv.item.unit}
+                          </td>
+                          <td className="p-4 text-sm font-medium text-green-600 text-right whitespace-nowrap">
+                            +{inv.receipts30d}
+                          </td>
+                          <td className="p-4 text-sm font-medium text-blue-600 text-right whitespace-nowrap">
+                            -{inv.issues30d}
+                          </td>
+                          <td className="p-4 text-sm font-bold text-gray-700 text-right whitespace-nowrap">
+                            {inv.stock} {inv.item.unit}
+                          </td>
                         </tr>
                       );
                     })
@@ -697,16 +991,28 @@ export const InventoryDashboard: React.FC = () => {
             </div>
           </div>
 
+          {/* Procurement Forecast */}
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-            <div className="p-6 border-b border-gray-100 bg-gray-50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
+            <div className="p-5 sm:p-6 border-b border-gray-100 bg-gray-50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5">
                 <ShoppingCart className="text-purple-500 shrink-0" size={20} />
                 <div>
-                  <h2 className="text-lg font-bold text-gray-900">Đề xuất mua sắm (Dự trù vật tư)</h2>
-                  <p className="text-sm text-gray-500">
+                  <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                    Đề xuất mua sắm (Dự trù vật tư)
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">
+                      {lowStockItems.length}
+                    </span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-gray-500">
                     Danh sách các vật tư dưới mức tồn kho tối thiểu và số lượng cần mua thêm
                     <span className="font-medium text-purple-700 ml-1">
-                      ({warningScope === 'frequently_used' ? 'Theo vật tư hay sử dụng' : warningScope === 'custom_selected' ? `Theo ${monitoredItemIds.size} vật tư tôi chọn` : 'Toàn bộ kho'})
+                      (
+                      {warningScope === 'frequently_used'
+                        ? 'Theo vật tư hay sử dụng'
+                        : warningScope === 'custom_selected'
+                        ? `Theo ${monitoredItemIds.size} vật tư tôi chọn`
+                        : 'Toàn bộ kho'}
+                      )
                     </span>
                     .
                   </p>
@@ -721,19 +1027,19 @@ export const InventoryDashboard: React.FC = () => {
                 Cài đặt vật tư theo dõi
               </button>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-white text-gray-500 text-sm">
-                    <th className="p-4 font-medium border-b border-gray-100">Mã</th>
-                    <th className="p-4 font-medium border-b border-gray-100">Tên vật tư</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right text-red-500">Tồn kho hiện tại</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right">Mức tối thiểu</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right">Mức tối đa</th>
-                    <th className="p-4 font-medium border-b border-gray-100 text-right text-purple-600">Đề xuất mua</th>
+            <div className="overflow-auto max-h-[55vh]">
+              <table className="w-full text-left border-collapse relative">
+                <thead className="sticky top-0 z-10 bg-gray-100 shadow-2xs">
+                  <tr className="bg-gray-100 text-gray-600 text-sm border-b border-gray-200">
+                    <th className="p-4 font-medium">Mã</th>
+                    <th className="p-4 font-medium">Tên vật tư</th>
+                    <th className="p-4 font-medium text-right text-red-600">Tồn kho hiện tại</th>
+                    <th className="p-4 font-medium text-right">Mức tối thiểu</th>
+                    <th className="p-4 font-medium text-right">Mức tối đa</th>
+                    <th className="p-4 font-medium text-right text-purple-700">Đề xuất mua</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-50">
+                <tbody className="divide-y divide-gray-100">
                   {lowStockItems.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="p-8 text-center text-gray-500">
@@ -742,15 +1048,28 @@ export const InventoryDashboard: React.FC = () => {
                     </tr>
                   ) : (
                     lowStockItems.map((inv) => {
-                      const suggestBuy = Math.max(0, (inv.item.warningThresholdUpper || inv.item.warningThresholdLower || 0) - inv.stock);
+                      const targetMax =
+                        Number(inv.item.warningThresholdUpper || 0) ||
+                        Number(inv.item.warningThresholdLower || 0);
+                      const suggestBuy = Math.max(0, targetMax - inv.stock);
                       return (
                         <tr key={inv.item.id} className="hover:bg-purple-50/50 transition-colors">
-                          <td className="p-4 text-sm font-medium text-gray-900">{inv.item.code}</td>
+                          <td className="p-4 text-sm font-medium text-gray-900 whitespace-nowrap">
+                            {inv.item.code}
+                          </td>
                           <td className="p-4 text-sm text-gray-600">{inv.item.name}</td>
-                          <td className="p-4 text-sm font-bold text-red-500 text-right">{inv.stock} {inv.item.unit}</td>
-                          <td className="p-4 text-sm text-gray-500 text-right">{inv.item.warningThresholdLower || 0}</td>
-                          <td className="p-4 text-sm text-gray-500 text-right">{inv.item.warningThresholdUpper || '-'}</td>
-                          <td className="p-4 text-sm font-bold text-purple-600 text-right">+{suggestBuy} {inv.item.unit}</td>
+                          <td className="p-4 text-sm font-bold text-red-500 text-right whitespace-nowrap">
+                            {inv.stock} {inv.item.unit}
+                          </td>
+                          <td className="p-4 text-sm text-gray-500 text-right whitespace-nowrap">
+                            {Number(inv.item.warningThresholdLower || 0)}
+                          </td>
+                          <td className="p-4 text-sm text-gray-500 text-right whitespace-nowrap">
+                            {Number(inv.item.warningThresholdUpper || 0) || '-'}
+                          </td>
+                          <td className="p-4 text-sm font-bold text-purple-600 text-right whitespace-nowrap">
+                            +{suggestBuy} {inv.item.unit}
+                          </td>
                         </tr>
                       );
                     })
