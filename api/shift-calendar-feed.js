@@ -95,21 +95,32 @@ export default async function handler(req, res) {
     const fromStr = fromDate.toISOString().split('T')[0];
     const toStr = toDate.toISOString().split('T')[0];
 
-    // Query dữ liệu từ Supabase
-    let query = supabase
-      .from('shift_assignments')
-      .select('id, employee_id, date, shift_type_id, note, employee:shift_employees(id, full_name, role), shift_type:shift_types(id, code, name, text_color, is_night_shift, is_off_day, is_leave_day)')
-      .gte('date', fromStr)
-      .lte('date', toStr);
+    // Query dữ liệu từ Supabase có phân trang (.range) để không bị giới hạn 1.000 dòng
+    const assignments = [];
+    const PAGE_SIZE = 1000;
+    let from = 0;
+    while (true) {
+      let query = supabase
+        .from('shift_assignments')
+        .select('id, employee_id, date, shift_type_id, note, employee:shift_employees(id, full_name, role), shift_type:shift_types(id, code, name, text_color, is_night_shift, is_off_day, is_leave_day)')
+        .gte('date', fromStr)
+        .lte('date', toStr)
+        .order('date', { ascending: true })
+        .order('id', { ascending: true });
 
-    if (empId && empId !== 'all') {
-      query = query.eq('employee_id', empId);
-    }
+      if (empId && empId !== 'all') {
+        query = query.eq('employee_id', empId);
+      }
 
-    const { data: assignments, error } = await query;
-    if (error) {
-      console.error('Error fetching shift assignments:', error);
-      return res.status(500).send('Database error');
+      const { data: pageData, error } = await query.range(from, from + PAGE_SIZE - 1);
+      if (error) {
+        console.error('Error fetching shift assignments:', error);
+        return res.status(500).send('Database error');
+      }
+      if (!pageData || pageData.length === 0) break;
+      assignments.push(...pageData);
+      if (pageData.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
     }
 
     // Tên lịch hiển thị trên iPhone/Google Calendar

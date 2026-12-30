@@ -4,6 +4,7 @@ import { Item } from '../../types/inventory';
 import { supabase } from '../../supabase-client';
 import { itemToDatabase, itemFromDatabase } from '../../utils/dataTransform';
 import { logActivity } from '../../utils/activityLogger';
+import { computeItemFieldChanges } from '../../utils/itemTraceability';
 import {
   previewItemMetadataSync,
   executeItemMetadataSync,
@@ -406,12 +407,18 @@ export const ItemModal: React.FC<ItemModalProps> = ({ isOpen, onClose, item, onS
           }
 
           onSuccess?.(savedItem);
-          // Log activity
+          // Log activity with structured before -> after diff
+          const changes = computeItemFieldChanges(item, savedItem);
           logActivity({
             action: 'update_item',
             entityType: 'inventory_item',
             entityId: savedItem.id,
-            details: { code: savedItem.code, name: savedItem.name, unit: savedItem.unit },
+            details: {
+              code: savedItem.code,
+              name: savedItem.name,
+              unit: savedItem.unit,
+              changes,
+            },
           });
         }
       } else {
@@ -440,7 +447,12 @@ export const ItemModal: React.FC<ItemModalProps> = ({ isOpen, onClose, item, onS
             action: 'create_item',
             entityType: 'inventory_item',
             entityId: savedItem.id,
-            details: { code: savedItem.code, name: savedItem.name },
+            details: {
+              code: savedItem.code,
+              name: savedItem.name,
+              unit: savedItem.unit,
+              initialStock: savedItem.initialStock,
+            },
           });
         }
       }

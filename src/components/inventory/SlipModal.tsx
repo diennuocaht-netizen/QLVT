@@ -5,7 +5,7 @@ import { InventorySlip, SlipType, InventorySlipItem, Item, Requisition, Requisit
 import { supabase } from '../../supabase-client';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePermission } from '../../hooks/usePermission';
-import { fetchAllItems } from '../../utils/fetchHelpers';
+import { fetchAllItems, fetchAllRows } from '../../utils/fetchHelpers';
 import { filterSelectOption } from '../../utils/searchUtils';
 import { slipToDatabase, requisitionToDatabase, itemFromDatabase, requisitionFromDatabase, slipFromDatabase } from '../../utils/dataTransform';
 import { SelectRequisitionItemsModal } from './SelectRequisitionItemsModal';
@@ -91,16 +91,12 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
           })));
         }
 
-        // Fetch requisitions
-        const { data: reqData } = await supabase
-          .from('inventory_requisitions')
-          .select('*');
+        // Fetch requisitions (paginated)
+        const { data: reqData } = await fetchAllRows('inventory_requisitions', supabase);
         if (reqData) setRequisitions(reqData.map(req => requisitionFromDatabase(req)) as Requisition[]);
 
-        // Fetch slips
-        const { data: slipsData } = await supabase
-          .from('inventory_slips')
-          .select('*');
+        // Fetch slips (paginated)
+        const { data: slipsData } = await fetchAllRows('inventory_slips', supabase);
         if (slipsData) setSlips(slipsData.map(slip => slipFromDatabase(slip)) as InventorySlip[]);
       } catch (error) {
         console.error('Error loading form data:', error);
@@ -966,11 +962,26 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
 
       // Log activity (async)
       try {
+        const isEditing = Boolean(slip?.id);
+        const logAction =
+          type === SlipType.Issue
+            ? isEditing
+              ? 'update_issue_slip'
+              : 'create_issue_slip'
+            : isEditing
+            ? 'update_receipt_slip'
+            : 'create_receipt_slip';
         import('../../utils/activityLogger').then(mod => mod.logActivity({
-          action: type === SlipType.Issue ? 'create_issue_slip' : 'create_receipt_slip',
+          action: logAction,
           entityType: 'inventory_slip',
           entityId: createdSlipId,
-          details: { code: slipData.code, items: slipData.items }
+          details: {
+            code: slipData.code,
+            status: slipData.status,
+            previousStatus: slip?.status,
+            items: slipData.items,
+            ...(isEditing ? { previousItems: slip?.items || [] } : {}),
+          }
         }));
       } catch (e) {
         console.warn('activity log failed (slip):', e);

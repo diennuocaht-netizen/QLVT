@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import { InventoryAudit, InventoryAuditItem, Item } from '../../types/inventory';
 import { supabase } from '../../supabase-client';
 import { itemFromDatabase } from '../../utils/dataTransform';
+import { fetchAllItems, fetchAllWithQuery } from '../../utils/fetchHelpers';
 
 interface DetailAuditModalProps {
   isOpen: boolean;
@@ -23,11 +24,13 @@ export const DetailAuditModal: React.FC<DetailAuditModalProps> = ({ isOpen, onCl
     const loadData = async () => {
       setLoading(true);
       try {
-        // Fetch audit items
-        const { data: auditItemsData, error: itemsError } = await supabase
-          .from('inventory_audit_items')
-          .select('*')
-          .eq('audit_id', audit.id);
+        // Fetch audit items (paginated to support > 1,000 items per audit)
+        const { data: auditItemsData, error: itemsError } = await fetchAllWithQuery('inventory_audit_items', {
+          client: supabase,
+          orderBy: 'id',
+          ascending: true,
+          applyFilters: (q) => q.eq('audit_id', audit.id),
+        });
 
         if (itemsError) throw itemsError;
 
@@ -43,13 +46,10 @@ export const DetailAuditModal: React.FC<DetailAuditModalProps> = ({ isOpen, onCl
           }));
           setAuditItems(transformedItems);
 
-          // Fetch inventory items
+          // Fetch all inventory items using pagination (no 1,000-row cap)
           const itemIds = transformedItems.map(i => i.itemId).filter(Boolean);
           if (itemIds.length > 0) {
-            const { data: invData, error: invError } = await supabase
-              .from('inventory_items')
-              .select('*')
-              .limit(999999); // Fetch all to avoid URI Too Long error with .in()
+            const { data: invData, error: invError } = await fetchAllItems(supabase);
 
             if (invError) throw invError;
             if (invData) {

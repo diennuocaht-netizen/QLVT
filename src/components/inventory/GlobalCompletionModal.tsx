@@ -3,7 +3,7 @@ import { X, Save, CheckSquare } from 'lucide-react';
 import { supabase } from '../../supabase-client';
 import { InventorySlip, InventorySlipItem } from '../../types/inventory';
 import { itemFromDatabase, slipFromDatabase, slipToDatabase } from '../../utils/dataTransform';
-import { fetchAllItems } from '../../utils/fetchHelpers';
+import { fetchAllItems, fetchAllWithQuery } from '../../utils/fetchHelpers';
 import Select from 'react-select';
 
 interface GlobalCompletionModalProps {
@@ -34,12 +34,11 @@ export const GlobalCompletionModal: React.FC<GlobalCompletionModalProps> = ({ is
 
   const loadData = async () => {
     try {
-      // Tải các phiếu xuất chưa hoàn thành
-      const { data: slipsData, error: slipsError } = await supabase
-        .from('inventory_slips')
-        .select('*')
-        .eq('type', 'Issue')
-        .neq('status', 'Đã hoàn thành');
+      // Tải các phiếu xuất chưa hoàn thành (phân trang)
+      const { data: slipsData, error: slipsError } = await fetchAllWithQuery('inventory_slips', {
+        client: supabase,
+        applyFilters: (q) => q.eq('type', 'Issue').neq('status', 'Đã hoàn thành'),
+      });
 
       if (slipsError) throw slipsError;
       

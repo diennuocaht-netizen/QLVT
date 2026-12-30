@@ -8,6 +8,7 @@ import { DetailRequisitionModal } from '../components/inventory/DetailRequisitio
 import { PrintRequisitionModal } from '../components/inventory/PrintRequisitionModal';
 import { useAuth } from '../contexts/AuthContext';
 import { requisitionFromDatabase, slipFromDatabase } from '../utils/dataTransform';
+import { fetchAllRows } from '../utils/fetchHelpers';
 import { usePermission } from '../hooks/usePermission';
 import { AccessDenied } from '../components/AccessDenied';
 
@@ -32,20 +33,16 @@ export const InventoryRequisitions: React.FC = () => {
     const loadData = async () => {
       setLoading(true);
       try {
-        // Fetch requisitions
-        const { data: reqData, error: reqError } = await supabase
-          .from('inventory_requisitions')
-          .select('*');
+        // Fetch requisitions (paginated)
+        const { data: reqData, error: reqError } = await fetchAllRows('inventory_requisitions', supabase);
 
         if (reqError) throw reqError;
         if (isMounted) {
           setRequisitions((reqData || []).map(req => requisitionFromDatabase(req)) as Requisition[]);
         }
 
-        // Fetch slips
-        const { data: slipsData, error: slipsError } = await supabase
-          .from('inventory_slips')
-          .select('*');
+        // Fetch slips (paginated)
+        const { data: slipsData, error: slipsError } = await fetchAllRows('inventory_slips', supabase);
 
         if (slipsError) throw slipsError;
         if (isMounted) {

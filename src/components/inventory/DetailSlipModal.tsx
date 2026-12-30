@@ -3,7 +3,7 @@ import { X, FileText, Download, Printer, AlertCircle } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { InventorySlip, SlipType, Item, Requisition } from '../../types/inventory';
 import { supabase } from '../../supabase-client';
-import { fetchAllItems } from '../../utils/fetchHelpers';
+import { fetchAllItems, fetchAllRows } from '../../utils/fetchHelpers';
 import { itemFromDatabase, requisitionFromDatabase } from '../../utils/dataTransform';
 import { PrintCompletionReportModal } from './PrintCompletionReportModal';
 
@@ -46,7 +46,7 @@ export const DetailSlipModal: React.FC<DetailSlipModalProps> = ({ isOpen, onClos
   useEffect(() => {
     let channel: any;
     const loadAndSubscribe = async () => {
-      const { data } = await supabase.from('inventory_requisitions').select('*').limit(999999);
+      const { data } = await fetchAllRows('inventory_requisitions', supabase);
       if (data) setRequisitions(data.map((r: any) => requisitionFromDatabase(r)) as Requisition[]);
 
       channel = supabase
@@ -55,13 +55,9 @@ export const DetailSlipModal: React.FC<DetailSlipModalProps> = ({ isOpen, onClos
           'postgres_changes',
           { event: '*', schema: 'public', table: 'inventory_requisitions' },
           () => {
-            supabase
-              .from('inventory_requisitions')
-              .select('*')
-              .limit(999999)
-              .then(({ data: updated }) => {
-                if (updated) setRequisitions(updated.map((r: any) => requisitionFromDatabase(r)) as Requisition[]);
-              });
+            fetchAllRows('inventory_requisitions', supabase).then(({ data: updated }) => {
+              if (updated) setRequisitions(updated.map((r: any) => requisitionFromDatabase(r)) as Requisition[]);
+            });
           }
         )
         .subscribe();

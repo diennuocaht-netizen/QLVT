@@ -1,5 +1,6 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { supabase, subscribeToTable } from '../supabase-client';
+import { fetchAllRows } from '../utils/fetchHelpers';
 import { useAuth } from '../contexts/AuthContext';
 import { Plus, Search, FileText, ExternalLink, Edit, Trash2, Upload, CheckCircle, Eye, Filter, ArrowUpDown, ChevronRight, ChevronDown, FolderOpen } from 'lucide-react';
 import { DocumentForm } from '../components/DocumentForm';
@@ -21,7 +22,7 @@ import {
 } from '@tanstack/react-table';
 
 const fetchDocuments = async () => {
-  const { data, error } = await supabase.from('documents').select('*').order('created_at', { ascending: false });
+  const { data, error } = await fetchAllRows('documents', supabase, '*', 'created_at', false);
   if (error) throw error;
   return data || [];
 };

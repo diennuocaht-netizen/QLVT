@@ -2,7 +2,7 @@ import React, { useRef, useEffect, useState } from 'react';
 import { X, Printer, Download } from 'lucide-react';
 import { Requisition, Item, InventorySlip, SlipType, RequisitionType } from '../../types/inventory';
 import { supabase } from '../../supabase-client';
-import { fetchAllItems } from '../../utils/fetchHelpers';
+import { fetchAllItems, fetchAllRows } from '../../utils/fetchHelpers';
 import { itemFromDatabase, slipFromDatabase } from '../../utils/dataTransform';
 
 interface PrintRequisitionModalProps {
@@ -30,7 +30,7 @@ export const PrintRequisitionModal: React.FC<PrintRequisitionModalProps> = ({
         const { data: itemsData } = await fetchAllItems(supabase);
         if (itemsData) setItems(itemsData.map(item => itemFromDatabase(item) as Item));
 
-        const { data: slipsData } = await supabase.from('inventory_slips').select('*');
+        const { data: slipsData } = await fetchAllRows('inventory_slips', supabase);
         if (slipsData) setSlips(slipsData.map(slip => slipFromDatabase(slip) as InventorySlip));
       } catch (error) {
         console.error('Error loading data for print:', error);

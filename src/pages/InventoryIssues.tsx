@@ -9,7 +9,7 @@ import { PrintCompletionReportModal } from '../components/inventory/PrintComplet
 import { GlobalCompletionModal } from '../components/inventory/GlobalCompletionModal';
 import { useAuth } from '../contexts/AuthContext';
 import { slipFromDatabase, itemFromDatabase } from '../utils/dataTransform';
-import { fetchAllItems } from '../utils/fetchHelpers';
+import { fetchAllItems, fetchAllWithQuery } from '../utils/fetchHelpers';
 import { usePermission } from '../hooks/usePermission';
 import { AccessDenied } from '../components/AccessDenied';
 
@@ -36,11 +36,11 @@ export const InventoryIssues: React.FC = () => {
     const loadData = async () => {
       setLoading(true);
       try {
-        // Fetch Issue slips
-        const { data: slipsData, error: slipsError } = await supabase
-          .from('inventory_slips')
-          .select('*')
-          .eq('type', 'Issue');
+        // Fetch Issue slips (paginated)
+        const { data: slipsData, error: slipsError } = await fetchAllWithQuery('inventory_slips', {
+          client: supabase,
+          applyFilters: (q) => q.eq('type', 'Issue'),
+        });
 
         if (slipsError) throw slipsError;
         setSlips((slipsData || []).map(slip => slipFromDatabase(slip)) as InventorySlip[]);
@@ -166,6 +166,24 @@ export const InventoryIssues: React.FC = () => {
           .eq('id', id);
 
         if (error) throw error;
+
+        try {
+          import('../utils/activityLogger').then((mod) =>
+            mod.logActivity({
+              action: 'delete_issue_slip',
+              entityType: 'inventory_slip',
+              entityId: id,
+              details: {
+                code: slipToDelete.code,
+                status: slipToDelete.status,
+                items: slipToDelete.items || [],
+              },
+            })
+          );
+        } catch (logErr) {
+          console.warn('activity log failed (delete_issue_slip):', logErr);
+        }
+
         setSlips(prev => prev.filter(slip => slip.id !== id));
         alert('Xóa phiếu và phục hồi kho thành công');
       } catch (error) {

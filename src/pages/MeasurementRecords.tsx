@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabase-client';
+import { fetchAllWithQuery } from '../utils/fetchHelpers';
 import { ClipboardList, Search, Plus, Calendar, User, Eye, Trash2, X } from 'lucide-react';
 import { MeasurementSessionModal } from '../components/devices/MeasurementSessionModal';
 import { MeasurementRecord } from '../types/measurement';
@@ -24,17 +25,20 @@ export const MeasurementRecords: React.FC = () => {
     try {
       setLoading(true);
       const [recRes, eqRes] = await Promise.all([
-        supabase
-          .from('measurement_records')
-          .select(`
+        fetchAllWithQuery('measurement_records', {
+          client: supabase,
+          select: `
             *,
             form:measurement_forms(name)
-          `)
-          .order('recorded_at', { ascending: false }),
-        supabase
-          .from('measured_equipments')
-          .select('*')
-          .order('name')
+          `,
+          orderBy: 'recorded_at',
+          ascending: false,
+        }),
+        fetchAllWithQuery('measured_equipments', {
+          client: supabase,
+          orderBy: 'name',
+          ascending: true,
+        }),
       ]);
       
       if (recRes.error) {

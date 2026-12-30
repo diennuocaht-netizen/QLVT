@@ -6,7 +6,7 @@ import { supabase } from '../../supabase-client';
 import { InventoryReconciliationItem, Item, InventorySlip, SlipType } from '../../types/inventory';
 import { useAuth } from '../../contexts/AuthContext';
 import { itemFromDatabase, slipFromDatabase } from '../../utils/dataTransform';
-import { fetchAllItems } from '../../utils/fetchHelpers';
+import { fetchAllItems, fetchAllWithQuery } from '../../utils/fetchHelpers';
 
 interface ReconciliationModalProps {
   isOpen: boolean;
@@ -88,12 +88,12 @@ export const ReconciliationModal: React.FC<ReconciliationModalProps> = ({ isOpen
       const startDateTime = `${start}T00:00:00.000Z`;
       const endDateTime = `${end}T23:59:59.999Z`;
       
-      const { data, error } = await supabase
-        .from('inventory_slips')
-        .select('*')
-        .gte('date', startDateTime)
-        .lte('date', endDateTime)
-        .order('date', { ascending: true });
+      const { data, error } = await fetchAllWithQuery('inventory_slips', {
+        client: supabase,
+        orderBy: 'date',
+        ascending: true,
+        applyFilters: (q) => q.gte('date', startDateTime).lte('date', endDateTime),
+      });
         
       if (error) throw error;
       const slips = (data || []).map(slipFromDatabase);

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Wrench, Activity, Info, Plus, Trash2, FileText, ExternalLink } from 'lucide-react';
 import { supabase } from '../../supabase-client';
+import { fetchAllWithQuery } from '../../utils/fetchHelpers';
 import { MeasurementSessionModal } from './MeasurementSessionModal';
 
 interface EquipmentDetailsModalProps {
@@ -89,11 +90,13 @@ export const EquipmentDetailsModal: React.FC<EquipmentDetailsModalProps> = ({ eq
   const fetchMeasurements = async () => {
     try {
       setLoadingMeasurements(true);
-      // We have to fetch all records and filter in JS because JSONB array contains is tricky in PostgREST
-      const { data, error } = await supabase
-        .from('measurement_records')
-        .select(`*, form:measurement_forms(name, measurement_fields)`)
-        .order('recorded_at', { ascending: false });
+      // Fetch all measurement records paginated (no 1,000-row cap) then filter for this equipment
+      const { data, error } = await fetchAllWithQuery('measurement_records', {
+        client: supabase,
+        select: `*, form:measurement_forms(name, measurement_fields)`,
+        orderBy: 'recorded_at',
+        ascending: false,
+      });
 
       if (error) throw error;
 

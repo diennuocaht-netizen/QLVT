@@ -13,6 +13,7 @@ import {
   slipFromDatabase,
   slipToDatabase,
 } from './dataTransform';
+import { fetchAllWithQuery } from './fetchHelpers';
 
 /**
  * Tìm item tương ứng trong danh sách items của tờ trình cho 1 dòng vật tư trong phiếu nhập.
@@ -108,11 +109,11 @@ export async function syncRequisitionWithReceiptSlips(
     id: item.id || `${Date.now()}-${idx}`,
   }));
 
-  // 2. Lấy tất cả các phiếu nhập từ CSDL
-  const { data: rawSlips, error: slipsErr } = await supabase
-    .from('inventory_slips')
-    .select('*')
-    .eq('type', SlipType.Receipt);
+  // 2. Lấy tất cả các phiếu nhập từ CSDL (phân trang, không bị giới hạn 1.000 dòng)
+  const { data: rawSlips, error: slipsErr } = await fetchAllWithQuery('inventory_slips', {
+    client: supabase,
+    applyFilters: (q) => q.eq('type', SlipType.Receipt),
+  });
 
   if (slipsErr) {
     console.error('❌ [syncRequisition] Cannot fetch receipt slips:', slipsErr);

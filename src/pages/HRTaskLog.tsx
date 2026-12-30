@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabase-client';
+import { fetchAllWithQuery } from '../utils/fetchHelpers';
 import * as XLSX from 'xlsx';
 import { 
   Calendar as CalendarIcon, 
@@ -72,20 +73,20 @@ export const HRTaskLog: React.FC = () => {
   const fetchLogs = async () => {
     setLoading(true);
     try {
-      // 1. Fetch completed tasks in date range
-      const { data: doneTasks, error: doneErr } = await supabase
-        .from('hr_shift_tasks')
-        .select(`
+      // 1. Fetch completed tasks in date range (paginated, no 1,000-row cap)
+      const { data: doneTasks, error: doneErr } = await fetchAllWithQuery('hr_shift_tasks', {
+        client: supabase,
+        select: `
           *,
           assignee:users!hr_shift_tasks_assignee_id_fkey(id, display_name),
           creator:users!hr_shift_tasks_created_by_fkey(id, display_name),
           subsystem:inventory_subsystems(name),
           shift:shift_types(id, name, code)
-        `)
-        .eq('status', 'done')
-        .gte('date', startDate)
-        .lte('date', endDate)
-        .order('completed_at', { ascending: false });
+        `,
+        orderBy: 'completed_at',
+        ascending: false,
+        applyFilters: (q) => q.eq('status', 'done').gte('date', startDate).lte('date', endDate),
+      });
 
       if (doneErr) throw doneErr;
 
@@ -93,8 +94,7 @@ export const HRTaskLog: React.FC = () => {
       const { data: users } = await supabase.from('users').select('id, display_name');
       const usersMap = new Map((users || []).map(u => [u.id, u.display_name]));
 
-      // 3. For tasks that might have been handed over, fetch their entire chain
-      // A group_id or task id links all handovers of the same task.
+      // 3. For tasks that might have been handed over, fetch their entire chain (chunked & paginated)
       const validGroupIds = Array.from(new Set(
         (doneTasks || [])
           .map(t => t.group_id || t.id)
@@ -103,33 +103,40 @@ export const HRTaskLog: React.FC = () => {
       
       let allGroupTasks: any[] = [];
       if (validGroupIds.length > 0) {
-        const { data: groupTasks, error: groupErr } = await supabase
-          .from('hr_shift_tasks')
-          .select(`
-            id,
-            group_id,
-            title,
-            description,
-            date,
-            shift_id,
-            assignee_id,
-            priority,
-            status,
-            handover_note,
-            completion_note,
-            completers,
-            created_at,
-            updated_at,
-            completed_at,
-            creator:users!hr_shift_tasks_created_by_fkey(id, display_name),
-            assignee:users!hr_shift_tasks_assignee_id_fkey(id, display_name),
-            shift:shift_types(id, name, code)
-          `)
-          .or(`group_id.in.(${validGroupIds.join(',')}),id.in.(${validGroupIds.join(',')})`)
-          .order('created_at', { ascending: true });
-          
-        if (!groupErr && groupTasks) {
-          allGroupTasks = groupTasks;
+        const CHUNK_SIZE = 100;
+        const groupSelect = `
+          id,
+          group_id,
+          title,
+          description,
+          date,
+          shift_id,
+          assignee_id,
+          priority,
+          status,
+          handover_note,
+          completion_note,
+          completers,
+          created_at,
+          updated_at,
+          completed_at,
+          creator:users!hr_shift_tasks_created_by_fkey(id, display_name),
+          assignee:users!hr_shift_tasks_assignee_id_fkey(id, display_name),
+          shift:shift_types(id, name, code)
+        `;
+        for (let i = 0; i < validGroupIds.length; i += CHUNK_SIZE) {
+          const chunkIds = validGroupIds.slice(i, i + CHUNK_SIZE);
+          const { data: groupTasks } = await fetchAllWithQuery('hr_shift_tasks', {
+            client: supabase,
+            select: groupSelect,
+            orderBy: 'created_at',
+            ascending: true,
+            applyFilters: (q) =>
+              q.or(`group_id.in.(${chunkIds.join(',')}),id.in.(${chunkIds.join(',')})`),
+          });
+          if (groupTasks && groupTasks.length > 0) {
+            allGroupTasks.push(...groupTasks);
+          }
         }
       }
 

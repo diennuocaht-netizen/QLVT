@@ -6,7 +6,7 @@ import { supabase } from '../../supabase-client';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePermission } from '../../hooks/usePermission';
 import { Item, InventorySlip, SlipType } from '../../types/inventory';
-import { fetchAllItems } from '../../utils/fetchHelpers';
+import { fetchAllItems, fetchAllRows, fetchAllWithQuery } from '../../utils/fetchHelpers';
 import { itemFromDatabase, slipFromDatabase } from '../../utils/dataTransform';
 
 interface AuditModalProps {
@@ -54,7 +54,7 @@ export const AuditModal: React.FC<AuditModalProps> = ({ isOpen, onClose, onSucce
         const { data: itemsData, error: itemsError } = await fetchAllItems(supabase);
         if (itemsError) throw itemsError;
         
-        const { data: slipsData, error: slipsError } = await supabase.from('inventory_slips').select('*');
+        const { data: slipsData, error: slipsError } = await fetchAllRows('inventory_slips', supabase);
         const { data: tData } = await supabase.from('inventory_audit_templates').select('*');
         if (tData) setTemplates(tData);
         if (slipsError) throw slipsError;
@@ -65,7 +65,12 @@ export const AuditModal: React.FC<AuditModalProps> = ({ isOpen, onClose, onSucce
         // Calculate system stock
         let existingAuditItems: any[] = [];
           if (audit) {
-            const { data: aData } = await supabase.from('inventory_audit_items').select('*').eq('audit_id', audit.id);
+            const { data: aData } = await fetchAllWithQuery('inventory_audit_items', {
+              client: supabase,
+              orderBy: 'id',
+              ascending: true,
+              applyFilters: (q) => q.eq('audit_id', audit.id),
+            });
             if (aData) existingAuditItems = aData;
             setNotes(audit.notes || '');
           } else {

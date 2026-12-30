@@ -8,6 +8,7 @@ import Select from 'react-select';
 import { usePermission } from '../hooks/usePermission';
 import { AccessDenied } from '../components/AccessDenied';
 import { normalizeCostCodePurpose } from '../utils/costCodeMatcher';
+import { fetchAllItems } from '../utils/fetchHelpers';
 
 export const InventorySettings: React.FC = () => {
   const { can } = usePermission();
@@ -63,7 +64,7 @@ export const InventorySettings: React.FC = () => {
           supabase.from('inventory_drive_settings').select('*'),
           supabase.from('inventory_locations').select('*').order('code'),
           supabase.from('inventory_audit_templates').select('*'),
-          supabase.from('inventory_items').select('id, code, name'),
+          fetchAllItems(supabase, 'id, code, name'),
         ]);
 
         if (!isMounted) return;

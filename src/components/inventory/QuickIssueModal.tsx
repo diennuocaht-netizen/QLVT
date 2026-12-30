@@ -5,6 +5,7 @@ import { Item, InventorySlip, SlipType, RequisitionStatus, Requisition } from '.
 import { supabase } from '../../supabase-client';
 import { useAuth } from '../../contexts/AuthContext';
 import { slipToDatabase, slipFromDatabase, requisitionFromDatabase } from '../../utils/dataTransform';
+import { fetchAllRows } from '../../utils/fetchHelpers';
 
 interface QuickIssueModalProps {
   isOpen: boolean;
@@ -85,7 +86,7 @@ export const QuickIssueModal: React.FC<QuickIssueModalProps> = ({ isOpen, onClos
           .on('postgres_changes',
             { event: '*', schema: 'public', table: 'inventory_slips' },
             () => {
-              supabase.from('inventory_slips').select('*').then(({ data }) => {
+              fetchAllRows('inventory_slips', supabase).then(({ data }) => {
                 if (data) setSlips((data || []).map(s => slipFromDatabase(s) as InventorySlip));
               });
             }
@@ -99,7 +100,7 @@ export const QuickIssueModal: React.FC<QuickIssueModalProps> = ({ isOpen, onClos
           .on('postgres_changes',
             { event: '*', schema: 'public', table: 'inventory_requisitions' },
             () => {
-              supabase.from('inventory_requisitions').select('*').then(({ data }) => {
+              fetchAllRows('inventory_requisitions', supabase).then(({ data }) => {
                 if (data) setRequisitions((data || []).map(r => requisitionFromDatabase(r) as Requisition));
               });
             }
@@ -107,11 +108,11 @@ export const QuickIssueModal: React.FC<QuickIssueModalProps> = ({ isOpen, onClos
           .subscribe();
         channels.push(reqsChannel);
 
-        // Initial load of slips and requisitions
-        const { data: slipsData } = await supabase.from('inventory_slips').select('*');
+        // Initial load of slips and requisitions (paginated)
+        const { data: slipsData } = await fetchAllRows('inventory_slips', supabase);
         if (slipsData) setSlips((slipsData || []).map(s => slipFromDatabase(s) as InventorySlip));
 
-        const { data: reqsData } = await supabase.from('inventory_requisitions').select('*');
+        const { data: reqsData } = await fetchAllRows('inventory_requisitions', supabase);
         if (reqsData) setRequisitions((reqsData || []).map(r => requisitionFromDatabase(r) as Requisition));
       } catch (error) {
         console.error('Error loading QuickIssueModal data:', error);
@@ -369,7 +370,12 @@ export const QuickIssueModal: React.FC<QuickIssueModalProps> = ({ isOpen, onClos
           action: 'quick_issue',
           entityType: 'inventory_slip',
           entityId: existingSlip!.id,
-          details: { itemId: item.id, quantity: formData.quantity }
+          details: {
+            itemId: item.id,
+            itemCode: item.code,
+            slipCode: existingSlip!.code,
+            quantity: formData.quantity,
+          }
         }));
       } catch (e) {
         console.warn('activity log failed', e);

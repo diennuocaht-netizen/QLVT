@@ -22,6 +22,7 @@ import { usePermission } from '../hooks/usePermission';
 import { AccessDenied } from '../components/AccessDenied';
 import { DisposalSlip, DisposalPerson } from '../types/inventory';
 import { disposalSlipFromDatabase } from '../utils/dataTransform';
+import { fetchAllWithQuery } from '../utils/fetchHelpers';
 import { DISPOSAL_SQL_MIGRATION } from '../utils/disposalHelpers';
 import { DisposalSlipModal } from '../components/inventory/DisposalSlipModal';
 import { DetailDisposalModal } from '../components/inventory/DetailDisposalModal';
@@ -60,11 +61,11 @@ export const InventoryDisposals: React.FC = () => {
   const fetchSlips = async () => {
     try {
       setLoading(true);
-      const { data, error } = await supabase
-        .from('inventory_disposal_slips')
-        .select('*')
-        .order('date', { ascending: false })
-        .order('created_at', { ascending: false });
+      const { data, error } = await fetchAllWithQuery('inventory_disposal_slips', {
+        client: supabase,
+        orderBy: 'date',
+        ascending: false,
+      });
 
       if (error) {
         if (

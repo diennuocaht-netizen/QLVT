@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase, subscribeToTable } from '../supabase-client';
+import { fetchAllRows } from '../utils/fetchHelpers';
 import { useAuth } from '../contexts/AuthContext';
 import {  Plus, Search, Server, Edit, Trash2, Upload, Eye, Zap, X, CheckCircle, CheckCircle2 , Filter } from 'lucide-react';
 import { VerifyDevicesModal } from '../components/VerifyDevicesModal';
@@ -43,7 +44,7 @@ export const Devices: React.FC = () => {
   useEffect(() => {
     const fetchDevices = async () => {
       try {
-        const { data, error } = await supabase.from('devices').select('*').order('created_at', { ascending: false });
+        const { data, error } = await fetchAllRows('devices', supabase, '*', 'created_at', false);
         if (error) throw error;
         setDevices(data || []);
         setLoading(false);
@@ -341,7 +342,7 @@ export const Devices: React.FC = () => {
         } else {
           alert(`✅ Đã import thành công ${count} thiết bị!`);
           // Reload devices after import
-          const { data, error } = await supabase.from('devices').select('*').order('created_at', { ascending: false });
+          const { data, error } = await fetchAllRows('devices', supabase, '*', 'created_at', false);
           if (data && !error) setDevices(data);
         }
       } catch (error: any) {
@@ -469,7 +470,7 @@ export const Devices: React.FC = () => {
           }
           alert(msg);
           // Reload devices
-          const { data, error } = await supabase.from('devices').select('*').order('created_at', { ascending: false });
+          const { data, error } = await fetchAllRows('devices', supabase, '*', 'created_at', false);
           if (data && !error) setDevices(data);
         }
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '../supabase-client';
+import { fetchAllWithQuery } from '../utils/fetchHelpers';
 import { ShiftTeam, ShiftEmployee, ShiftType, ShiftAssignment, ShiftMonthlyNote } from '../types/shift';
 import { Calendar, LayoutGrid, ChevronLeft, ChevronRight, Save, Plus, Users, Upload, Search, Trash2, X, RotateCcw, CheckSquare, FileSpreadsheet, RefreshCw } from 'lucide-react';
 import { logActivity } from '../utils/activityLogger';
@@ -133,7 +134,12 @@ export const ShiftSchedule: React.FC = () => {
         const monthYearStr = `${year}-${month.toString().padStart(2, '0')}`;
 
         const [assignRes, notesRes] = await Promise.all([
-          supabase.from('shift_assignments').select('*').gte('date', startDate).lte('date', endDate),
+          fetchAllWithQuery('shift_assignments', {
+            client: supabase,
+            orderBy: 'date',
+            ascending: true,
+            applyFilters: (q) => q.gte('date', startDate).lte('date', endDate),
+          }),
           supabase.from('shift_monthly_notes').select('*').eq('month_year', monthYearStr)
         ]);
 

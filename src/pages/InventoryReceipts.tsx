@@ -8,6 +8,7 @@ import { DetailSlipModal } from '../components/inventory/DetailSlipModal';
 import { HandoverRecordUploadModal } from '../components/inventory/HandoverRecordUploadModal';
 import { useAuth } from '../contexts/AuthContext';
 import { slipFromDatabase, requisitionFromDatabase } from '../utils/dataTransform';
+import { fetchAllRows, fetchAllWithQuery } from '../utils/fetchHelpers';
 import { syncRequisitionWithReceiptSlips } from '../utils/requisitionSync';
 import { deleteFromGoogleDrive } from '../utils/googleDriveClient';
 import { usePermission } from '../hooks/usePermission';
@@ -126,6 +127,25 @@ export const InventoryReceipts: React.FC = () => {
         } catch (invErr) {
           console.error('❌ [InventoryReceipts] Failed to apply inventory quantities for slip:', invErr);
         }
+
+        // Log slip closure for item traceability
+        try {
+          import('../utils/activityLogger').then((mod) =>
+            mod.logActivity({
+              action: 'close_receipt_slip',
+              entityType: 'inventory_slip',
+              entityId: slipToClose.id,
+              details: {
+                code: slipToClose.code,
+                previousStatus: slipToClose.status,
+                status: 'Đã đóng',
+                items: slipToClose.items || [],
+              },
+            })
+          );
+        } catch (logErr) {
+          console.warn('activity log failed (close_receipt_slip):', logErr);
+        }
       }
 
       // Close modal
@@ -153,11 +173,11 @@ export const InventoryReceipts: React.FC = () => {
       try {
         setLoading(true);
 
-        // Fetch slips with type='Receipt'
-        const { data: slipsData, error: slipsError } = await supabase
-          .from('inventory_slips')
-          .select('*')
-          .eq('type', SlipType.Receipt);
+        // Fetch slips with type='Receipt' (paginated)
+        const { data: slipsData, error: slipsError } = await fetchAllWithQuery('inventory_slips', {
+          client: supabase,
+          applyFilters: (q) => q.eq('type', SlipType.Receipt),
+        });
 
         if (slipsError) throw slipsError;
 
@@ -167,10 +187,8 @@ export const InventoryReceipts: React.FC = () => {
           console.log('✅ [InventoryReceipts] Slips loaded:', transformedSlips.length);
         }
 
-        // Fetch requisitions
-        const { data: reqsData, error: reqsError } = await supabase
-          .from('inventory_requisitions')
-          .select('*');
+        // Fetch requisitions (paginated)
+        const { data: reqsData, error: reqsError } = await fetchAllRows('inventory_requisitions', supabase);
 
         if (reqsError) throw reqsError;
 
@@ -339,6 +357,23 @@ export const InventoryReceipts: React.FC = () => {
           .eq('id', id);
 
         if (error) throw error;
+
+        try {
+          import('../utils/activityLogger').then((mod) =>
+            mod.logActivity({
+              action: 'delete_receipt_slip',
+              entityType: 'inventory_slip',
+              entityId: id,
+              details: {
+                code: slipToDelete.code,
+                status: slipToDelete.status,
+                items: slipToDelete.items || [],
+              },
+            })
+          );
+        } catch (logErr) {
+          console.warn('activity log failed (delete_receipt_slip):', logErr);
+        }
 
         // Step 3: Recalculate affected requisitions cleanly from remaining receipt slips
         for (const reqId of slipReqIds) {

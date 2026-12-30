@@ -3,6 +3,7 @@ import { X, Save, CheckCircle, Scale, Download, LockOpen } from 'lucide-react';
 import { supabase } from '../../supabase-client';
 import { InventoryReconciliation, InventoryReconciliationItem } from '../../types/inventory';
 import { itemFromDatabase } from '../../utils/dataTransform';
+import { fetchAllWithQuery } from '../../utils/fetchHelpers';
 import { usePermission } from '../../hooks/usePermission';
 import * as XLSX from 'xlsx';
 
@@ -43,10 +44,13 @@ export const DetailReconciliationModal: React.FC<DetailReconciliationModalProps>
       if (reconError) throw reconError;
       setRecon(reconData);
 
-      const { data: itemsData, error: itemsError } = await supabase
-        .from('inventory_reconciliation_items')
-        .select('*, inventory_items(*)')
-        .eq('reconciliation_id', reconId);
+      const { data: itemsData, error: itemsError } = await fetchAllWithQuery('inventory_reconciliation_items', {
+        client: supabase,
+        select: '*, inventory_items(*)',
+        orderBy: 'id',
+        ascending: true,
+        applyFilters: (q) => q.eq('reconciliation_id', reconId),
+      });
         
       if (itemsError) throw itemsError;
       
