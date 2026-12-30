@@ -294,9 +294,100 @@ const sumQtyInArray = (arr: any, item: Item): number => {
     .reduce((sum: number, entry: any) => sum + Number(entry.quantity ?? entry.requestedQuantity ?? 0), 0);
 };
 
+interface ItemLinesSignature {
+  count: number;
+  totalQty: number;
+  signature: string;
+}
+
+const getItemLinesSignature = (arr: any, item: Item): ItemLinesSignature => {
+  if (!Array.isArray(arr)) return { count: 0, totalQty: 0, signature: '' };
+  const matched = arr.filter((entry) => doesLineMatchItem(entry, item));
+  if (matched.length === 0) return { count: 0, totalQty: 0, signature: '' };
+
+  let totalQty = 0;
+  const parts = matched
+    .map((entry: any) => {
+      const qty = Number(entry.quantity ?? entry.requestedQuantity ?? 0);
+      totalQty += qty;
+      return JSON.stringify([
+        qty,
+        Number(entry.receivedQuantity ?? entry.received_quantity ?? 0),
+        (entry.unit || '').trim(),
+        (entry.handler || '').trim(),
+        (entry.subsystem || '').trim(),
+        (entry.purpose || '').trim(),
+        (entry.notes || '').trim(),
+        (entry.issueDate ?? entry.issue_date ?? '').trim(),
+      ]);
+    })
+    .sort();
+
+  return {
+    count: matched.length,
+    totalQty,
+    signature: parts.join('|'),
+  };
+};
+
 /**
- * Filter raw activity_logs rows for everything related to a specific inventory item
+ * Compute IDs of inventory items whose lines actually changed between previousItems and nextItems.
+ * Used when logging slip updates so unrelated items in the same weekly slip are not spammed.
+ */
+export function computeAffectedItemIds(
+  previousItems: any[] | undefined | null,
+  nextItems: any[] | undefined | null,
+  includeAllOnStatusChange: boolean = false
+): string[] {
+  const prevArr = Array.isArray(previousItems) ? previousItems : [];
+  const nextArr = Array.isArray(nextItems) ? nextItems : [];
+
+  const allIds = new Set<string>();
+  const collectIds = (arr: any[]) => {
+    for (const line of arr) {
+      const id = line?.itemId ?? line?.item_id;
+      if (id !== undefined && id !== null && String(id).trim() !== '') {
+        allIds.add(String(id));
+      }
+    }
+  };
+  collectIds(prevArr);
+  collectIds(nextArr);
+
+  if (includeAllOnStatusChange) {
+    return Array.from(allIds);
+  }
+
+  const affected: string[] = [];
+  for (const id of allIds) {
+    const pseudoItem = { id, code: '' } as Item;
+    const prevSig = getItemLinesSignature(prevArr, pseudoItem);
+    const nextSig = getItemLinesSignature(nextArr, pseudoItem);
+    if (prevSig.signature !== nextSig.signature) {
+      affected.push(id);
+    }
+  }
+  return affected;
+}
+
+const WHOLE_SLIP_ACTIONS = new Set([
+  'close_receipt_slip',
+  'delete_receipt_slip',
+  'delete_issue_slip',
+  'delete_requisition',
+]);
+
+/**
+ * Filter raw activity_logs rows for everything genuinely related to a specific inventory item
  * and format each entry into readable Vietnamese descriptions & change badges.
+ *
+ * Strict noise elimination:
+ * 1. Logs with explicit details.itemId / item_id (e.g. quick_issue) MUST match this exact item
+ *    (never fall through to relatedSlipIds).
+ * 2. Slip updates with affectedItemIds or previousItems/items only match when THIS item's lines
+ *    or stock-affecting slip status actually changed.
+ * 3. Legacy slip logs (without previousItems) are diffed chronologically per slip so repeated saves
+ *    for OTHER items in the same weekly slip are suppressed.
  */
 export function filterAndFormatItemActivityLogs(
   rawLogs: any[],
@@ -308,9 +399,15 @@ export function filterAndFormatItemActivityLogs(
   const targetCode = normalizeCode(item.code);
   const locationMap = new Map(locations.map((l) => [l.id, `${l.code} - ${l.name}`]));
 
+  // Process chronologically ASC so legacy slip logs can be diffed against the previous save of the same slip
+  const chronologicalLogs = [...(rawLogs || [])].sort(
+    (a, b) => new Date(a?.created_at || 0).getTime() - new Date(b?.created_at || 0).getTime()
+  );
+
+  const lastItemSigBySlipId = new Map<string, ItemLinesSignature>();
   const results: ItemActivityLogEntry[] = [];
 
-  for (const row of rawLogs || []) {
+  for (const row of chronologicalLogs) {
     if (!row || typeof row !== 'object') continue;
     const details = parseLogDetails(row);
     const entityType = String(row.entity_type || '').toLowerCase();
@@ -318,6 +415,8 @@ export function filterAndFormatItemActivityLogs(
     const action = String(row.action || '');
 
     let isMatch = false;
+    let inferredPrevQty: number | null = null;
+    let inferredNextQty: number | null = null;
 
     // 1. Direct inventory item log
     if (entityType === 'inventory_item') {
@@ -326,30 +425,93 @@ export function filterAndFormatItemActivityLogs(
       } else if (targetCode && details?.code && normalizeCode(details.code) === targetCode) {
         isMatch = true;
       }
-    }
 
-    // 2. Quick issue / slip / requisition log referencing this item
-    if (!isMatch && details) {
-      const detailItemId = details.itemId ?? details.item_id;
-      if (detailItemId && String(detailItemId) === String(item.id)) {
+      // Skip zero-effect sync logs
+      if (isMatch && action === 'sync_item_metadata') {
+        const r = details?.result || {};
+        const total =
+          Number(r.updatedReceipts || 0) +
+          Number(r.updatedIssues || 0) +
+          Number(r.updatedRequisitions || 0);
+        if (total === 0) continue;
+      }
+    } else if (
+      action === 'quick_issue' ||
+      (details && (details.itemId !== undefined || details.item_id !== undefined))
+    ) {
+      // 2. Explicit single-item action (e.g. quick_issue) -> MUST match this exact item; NEVER fall through to slip ID!
+      const detailItemId = details?.itemId ?? details?.item_id;
+      const detailItemCode = normalizeCode(details?.itemCode ?? details?.item_code);
+      if (detailItemId !== undefined && detailItemId !== null && String(detailItemId) !== '') {
+        if (String(detailItemId) === String(item.id)) {
+          isMatch = true;
+        }
+      } else if (targetCode && detailItemCode && detailItemCode === targetCode) {
         isMatch = true;
-      } else if (arrayContainsItem(details.items, item) || arrayContainsItem(details.previousItems, item)) {
-        isMatch = true;
-      } else if (
-        (entityType === 'inventory_slip' && relatedSlipIds.has(entityId)) ||
-        (entityType === 'inventory_requisition' && relatedReqIds.has(entityId))
-      ) {
-        // Match slip-level action (e.g. close_receipt_slip) that doesn't embed the items array
-        if (!Array.isArray(details.items)) {
+      }
+      if (!isMatch) continue;
+    } else if (entityType === 'inventory_slip' || entityType === 'inventory_requisition') {
+      // 3. Slip / requisition logs
+      const hasAffectedIds = Array.isArray(details?.affectedItemIds);
+      const hasPrevAndNext =
+        Array.isArray(details?.previousItems) && Array.isArray(details?.items);
+      const hasOnlyNext = !hasPrevAndNext && Array.isArray(details?.items);
+      const statusChanged = Boolean(
+        details?.previousStatus && details?.status && details.previousStatus !== details.status
+      );
+
+      if (hasAffectedIds) {
+        const affectedSet = new Set(details!.affectedItemIds.map((id: any) => String(id)));
+        const nextSig = getItemLinesSignature(details?.items, item);
+        const prevSig = Array.isArray(details?.previousItems)
+          ? getItemLinesSignature(details?.previousItems, item)
+          : null;
+        if (entityId) lastItemSigBySlipId.set(entityId, nextSig);
+
+        if (affectedSet.has(String(item.id))) {
+          isMatch = true;
+          inferredPrevQty = prevSig ? prevSig.totalQty : null;
+          inferredNextQty = nextSig.totalQty;
+        }
+      } else if (hasPrevAndNext) {
+        const prevSig = getItemLinesSignature(details!.previousItems, item);
+        const nextSig = getItemLinesSignature(details!.items, item);
+        if (entityId) lastItemSigBySlipId.set(entityId, nextSig);
+
+        const involvesThisItem = prevSig.count > 0 || nextSig.count > 0;
+        if (involvesThisItem && (prevSig.signature !== nextSig.signature || statusChanged)) {
+          isMatch = true;
+          inferredPrevQty = prevSig.totalQty;
+          inferredNextQty = nextSig.totalQty;
+        }
+      } else if (hasOnlyNext) {
+        const nextSig = getItemLinesSignature(details!.items, item);
+        const prevSig = (entityId ? lastItemSigBySlipId.get(entityId) : undefined) || {
+          count: 0,
+          totalQty: 0,
+          signature: '',
+        };
+        if (entityId) lastItemSigBySlipId.set(entityId, nextSig);
+
+        const involvesThisItem = prevSig.count > 0 || nextSig.count > 0;
+        if (
+          involvesThisItem &&
+          (nextSig.signature !== prevSig.signature ||
+            statusChanged ||
+            WHOLE_SLIP_ACTIONS.has(action))
+        ) {
+          isMatch = true;
+          inferredPrevQty = prevSig.count > 0 ? prevSig.totalQty : null;
+          inferredNextQty = nextSig.totalQty;
+        }
+      } else if (WHOLE_SLIP_ACTIONS.has(action)) {
+        if (
+          (entityType === 'inventory_slip' && relatedSlipIds.has(entityId)) ||
+          (entityType === 'inventory_requisition' && relatedReqIds.has(entityId))
+        ) {
           isMatch = true;
         }
       }
-    } else if (
-      !isMatch &&
-      ((entityType === 'inventory_slip' && relatedSlipIds.has(entityId)) ||
-        (entityType === 'inventory_requisition' && relatedReqIds.has(entityId)))
-    ) {
-      isMatch = true;
     }
 
     if (!isMatch) continue;
@@ -365,13 +527,18 @@ export function filterAndFormatItemActivityLogs(
     if (action === 'update_item' && details?.changes && typeof details.changes === 'object') {
       for (const [field, diff] of Object.entries<any>(details.changes)) {
         const label = ITEM_FIELD_LABELS[field] || field;
-        const fromRaw = field === 'locationId' && diff?.from ? locationMap.get(diff.from) || diff.from : diff?.from;
-        const toRaw = field === 'locationId' && diff?.to ? locationMap.get(diff.to) || diff.to : diff?.to;
+        const fromRaw =
+          field === 'locationId' && diff?.from ? locationMap.get(diff.from) || diff.from : diff?.from;
+        const toRaw =
+          field === 'locationId' && diff?.to ? locationMap.get(diff.to) || diff.to : diff?.to;
         changes.push(`${label}: ${formatDisplayVal(fromRaw, field)} → ${formatDisplayVal(toRaw, field)}`);
       }
-      summary = changes.length > 0 ? `Đã thay đổi ${changes.length} trường thông tin` : 'Lưu cập nhật vật tư';
+      summary =
+        changes.length > 0 ? `Đã thay đổi ${changes.length} trường thông tin` : 'Lưu cập nhật vật tư';
     } else if (action === 'update_item') {
-      summary = `Cập nhật vật tư ${details?.code || item.code}${details?.unit ? ` (ĐVT: ${details.unit})` : ''}`;
+      summary = `Cập nhật vật tư ${details?.code || item.code}${
+        details?.unit ? ` (ĐVT: ${details.unit})` : ''
+      }`;
     } else if (action === 'create_item') {
       summary = `Tạo mới vật tư ${details?.code || item.code} - ${details?.name || item.name}`;
       if (details?.initialStock !== undefined) {
@@ -397,21 +564,21 @@ export function filterAndFormatItemActivityLogs(
     } else if (action === 'quick_issue') {
       summary = `Xuất nhanh số lượng ${details?.quantity ?? '?'} ${item.unit}`;
       if (details?.slipCode) changes.push(`Phiếu: ${details.slipCode}`);
-    } else if (
-      action.includes('slip') ||
-      action.includes('requisition')
-    ) {
+    } else if (action.includes('slip') || action.includes('requisition')) {
       const slipCode = details?.code || entityId;
-      const newQty = sumQtyInArray(details?.items, item);
-      const oldQty = sumQtyInArray(details?.previousItems, item);
+      const newQty = inferredNextQty !== null ? inferredNextQty : sumQtyInArray(details?.items, item);
+      const oldQty =
+        inferredPrevQty !== null
+          ? inferredPrevQty
+          : details?.previousItems
+          ? sumQtyInArray(details.previousItems, item)
+          : null;
 
       summary = `Phiếu ${slipCode}`;
-      if (details?.previousItems) {
-        if (oldQty !== newQty) {
-          changes.push(`Số lượng VT này: ${oldQty} → ${newQty} ${item.unit}`);
-        } else {
-          changes.push(`Số lượng VT này giữ nguyên: ${newQty} ${item.unit}`);
-        }
+      if (oldQty !== null && oldQty !== newQty) {
+        changes.push(`Số lượng VT này: ${oldQty} → ${newQty} ${item.unit}`);
+      } else if (oldQty !== null && oldQty === newQty) {
+        changes.push(`Cập nhật thông tin dòng VT này (SL: ${newQty} ${item.unit})`);
       } else if (newQty > 0) {
         changes.push(`Số lượng VT này: ${newQty} ${item.unit}`);
       }
@@ -437,6 +604,7 @@ export function filterAndFormatItemActivityLogs(
     });
   }
 
+  // Return newest first
   results.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   return results;
 }

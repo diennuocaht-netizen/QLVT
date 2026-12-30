@@ -12,6 +12,7 @@ import { SelectRequisitionItemsModal } from './SelectRequisitionItemsModal';
 import { QRScannerModal } from './QRScannerModal';
 import { findBestCostCode, DEFAULT_PURPOSE, DEFAULT_METHOD, normalizeCostCodePurpose } from '../../utils/costCodeMatcher';
 import { syncRequisitionWithReceiptSlips, matchSlipItemToRequisitionItem } from '../../utils/requisitionSync';
+import { computeAffectedItemIds } from '../../utils/itemTraceability';
 
 interface SlipModalProps {
   isOpen: boolean;
@@ -960,7 +961,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
         console.warn('Could not dispatch inventory:refresh event from SlipModal', e);
       }
 
-      // Log activity (async)
+      // Log activity (async) — record affectedItemIds so unrelated items in weekly slips aren't spammed
       try {
         const isEditing = Boolean(slip?.id);
         const logAction =
@@ -971,6 +972,15 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
             : isEditing
             ? 'update_receipt_slip'
             : 'create_receipt_slip';
+        const statusChanged = isEditing && slip?.status !== slipData.status;
+        const affectedItemIds = isEditing
+          ? computeAffectedItemIds(
+              slip?.items || [],
+              slipData.items || [],
+              type === SlipType.Receipt && statusChanged
+            )
+          : computeAffectedItemIds([], slipData.items || [], false);
+
         import('../../utils/activityLogger').then(mod => mod.logActivity({
           action: logAction,
           entityType: 'inventory_slip',
@@ -979,6 +989,7 @@ export const SlipModal: React.FC<SlipModalProps> = ({ isOpen, onClose, slip, typ
             code: slipData.code,
             status: slipData.status,
             previousStatus: slip?.status,
+            affectedItemIds,
             items: slipData.items,
             ...(isEditing ? { previousItems: slip?.items || [] } : {}),
           }

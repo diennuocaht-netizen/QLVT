@@ -374,22 +374,24 @@ export const ItemModal: React.FC<ItemModalProps> = ({ isOpen, onClose, item, onS
               syncResult.updatedIssues +
               syncResult.updatedRequisitions;
 
-            logActivity({
-              action: 'sync_item_metadata',
-              entityType: 'inventory_item',
-              entityId: savedItem.id,
-              details: {
-                code: savedItem.code,
-                name: savedItem.name,
-                unit: savedItem.unit,
-                fields: syncFields,
-                targets: syncTargets,
-                dateMode,
-                startDate: dateMode === 'range' ? startDate || null : null,
-                endDate: dateMode === 'range' ? endDate || null : null,
-                result: syncResult,
-              },
-            });
+            if (totalSynced > 0) {
+              logActivity({
+                action: 'sync_item_metadata',
+                entityType: 'inventory_item',
+                entityId: savedItem.id,
+                details: {
+                  code: savedItem.code,
+                  name: savedItem.name,
+                  unit: savedItem.unit,
+                  fields: syncFields,
+                  targets: syncTargets,
+                  dateMode,
+                  startDate: dateMode === 'range' ? startDate || null : null,
+                  endDate: dateMode === 'range' ? endDate || null : null,
+                  result: syncResult,
+                },
+              });
+            }
 
             if (totalSynced > 0) {
               syncSummaryMessage =
